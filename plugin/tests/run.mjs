@@ -4,14 +4,15 @@
  *
  *   node tests/run.mjs
  *
- * 顺序有讲究：先确认 core.js 与原型一致，再测建立在它之上的林分视图，最后测拼接产物。
+ * 顺序有讲究：先确认 core.js 与原型一致，再测解析器（词卡 → 形态参数的上游），
+ * 然后测建立在它之上的林分视图，最后测拼接产物。
  */
 import {spawnSync} from "node:child_process";
 import {dirname, join} from "node:path";
 import {fileURLToPath} from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const files = ["core-parity.mjs", "stand.test.mjs", "bundle.test.mjs"];
+const files = ["core-parity.mjs", "parser.test.mjs", "stand.test.mjs", "bundle.test.mjs"];
 
 let failed = 0;
 for (const f of files) {

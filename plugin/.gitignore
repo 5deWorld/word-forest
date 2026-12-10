@@ -1,3 +1,6 @@
 # 开发产物（不进仓库）
 preview.html
 _preview*.png
+
+# 解析器调试产物
+garden-dump.json

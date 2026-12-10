@@ -44,4 +44,12 @@ module.exports = {
 
     /** 按标签搜块（词性/*、语源/*、词缀/* 都走这里） */
     searchTag: (keyword) => post("/api/search/searchTag", {keyword}),
+
+    /**
+     * 跑一条 SQL（只读）。解析器靠它批量取数 —— 逐篇 getBlockKramdown 要几百次请求，
+     * 一次 SQL 能把整片词林的块全拉回来。
+     *
+     * 注意：内核默认最多返回 500 行（响应里 truncated=true），要更多得自己在语句里写 LIMIT。
+     */
+    sql: (stmt) => post("/api/query/sql", {stmt}),
 };
