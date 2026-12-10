@@ -1,0 +1,345 @@
+/* word-forest 面板样式。
+   颜色一律走思源主题变量，插件不自带配色 —— 换主题时面板跟着变。
+   插画本身的颜色（树冠 / 土地 / 果实）是固定的，不随主题（方案 §9.6）。 */
+
+.wf-panel {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px 12px;
+    height: 100%;
+    box-sizing: border-box;
+    overflow: auto;
+    font-size: var(--b3-font-size, 13px);
+    color: var(--b3-theme-on-surface);
+}
+
+/* ---------- 头部 ---------- */
+
+.wf-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.wf-title {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.wf-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.wf-btn {
+    padding: 3px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font-size: 12px;
+    line-height: 18px;
+    cursor: pointer;
+}
+
+.wf-btn:hover:not(:disabled) {
+    background: var(--b3-theme-surface-light);
+}
+
+.wf-btn:disabled {
+    opacity: .45;
+    cursor: default;
+}
+
+.wf-btn--primary {
+    background: var(--b3-theme-primary);
+    border-color: var(--b3-theme-primary);
+    color: var(--b3-theme-on-primary);
+}
+
+.wf-btn--primary:hover:not(:disabled) {
+    background: var(--b3-theme-primary-light);
+}
+
+/* ---------- 状态栏 ---------- */
+
+.wf-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 20px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-badge {
+    padding: 0 6px;
+    border-radius: 3px;
+    font-size: 11px;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.wf-badge--ok {
+    background: var(--b3-theme-success);
+    color: var(--b3-theme-on-primary);
+}
+
+.wf-badge--warn {
+    background: var(--b3-theme-secondary);
+    color: var(--b3-theme-on-secondary);
+}
+
+.wf-status-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* ---------- 舞台：SVG + 热区 + 标签 ---------- */
+
+.wf-stage {
+    position: relative;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-background);
+    overflow: hidden;
+}
+
+.wf-canvas svg {
+    display: block;
+    max-width: 100%;
+    height: auto;
+}
+
+/* 悬停：其余的树压暗，这一棵提亮 —— 与叶片 / 果实悬停同一参数 */
+.wf-canvas svg g {
+    transition: opacity .12s ease;
+}
+
+.wf-stage.wf-dim .wf-canvas svg g {
+    opacity: .2;
+}
+
+.wf-stage.wf-dim .wf-canvas svg g.wf-on {
+    opacity: 1;
+    filter: brightness(1.18);
+}
+
+.wf-hot-layer,
+.wf-label-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.wf-hot {
+    position: absolute;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.wf-hot:focus-visible {
+    outline: 2px solid var(--b3-theme-primary);
+    outline-offset: 1px;
+    border-radius: 4px;
+}
+
+.wf-label {
+    position: absolute;
+    transform: translate(-50%, 0);
+    font-size: 11px;
+    line-height: 14px;
+    color: #3d2c20;
+    white-space: nowrap;
+    text-shadow: 0 0 3px rgba(255, 255, 255, .85);
+}
+
+.wf-tip {
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-width: 80%;
+    padding: 5px 9px;
+    border-radius: 5px;
+    background: var(--b3-theme-surface);
+    box-shadow: 0 1px 6px rgba(0, 0, 0, .18);
+    pointer-events: none;
+}
+
+.wf-tip[hidden] {
+    display: none;
+}
+
+.wf-tip-word {
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.wf-tip-sub {
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+/* ---------- 详情 ---------- */
+
+.wf-info {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+
+.wf-info[hidden] {
+    display: none;
+}
+
+.wf-row {
+    display: flex;
+    gap: 10px;
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.wf-row-k {
+    flex: 0 0 42px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-row-v {
+    flex: 1 1 auto;
+    word-break: break-word;
+}
+
+/* ---------- 底栏：分页 + 指标 ---------- */
+
+.wf-foot {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.wf-pager {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.wf-pager[hidden] {
+    display: none;
+}
+
+.wf-page {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-metric-k::after {
+    content: " ";
+}
+
+.wf-metric-v {
+    color: var(--b3-theme-on-surface);
+}
+
+.wf-metric--warn {
+    color: var(--b3-theme-error);
+}
+
+/* ---------- 选目录对话框 ---------- */
+
+.wf-picker {
+    display: flex;
+    gap: 12px;
+    height: 100%;
+    padding: 12px;
+    box-sizing: border-box;
+}
+
+.wf-picker-side {
+    flex: 0 0 160px;
+    overflow: auto;
+    border-right: 1px solid var(--b3-border-color);
+    padding-right: 8px;
+}
+
+.wf-picker-main {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    overflow: auto;
+}
+
+.wf-picker-title {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    margin-bottom: 4px;
+}
+
+.wf-picker-path {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+    word-break: break-all;
+}
+
+.wf-picker-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.wf-picker-row {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    padding: 5px 8px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--b3-theme-on-surface);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.wf-picker-row:hover {
+    background: var(--b3-theme-surface-light);
+}
+
+.wf-picker-row.wf-on {
+    background: var(--b3-theme-primary-lightest);
+}
+
+.wf-picker-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.wf-empty {
+    padding: 12px 4px;
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}

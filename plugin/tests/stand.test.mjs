@@ -1,0 +1,249 @@
+/**
+ * 林分视图模型（stand.js）的测试。
+ *
+ * 这里不追求「和原型 viewForest 逐字节相同」—— 插件的树来自词卡与记忆状态，
+ * 生长档位是量化的（发芽/幼苗/小树/成材），本来就不该和原型的 DYN 轮换一样。
+ * 要守住的是**结构与不变量**：确定性、排序、热区、分页、指标。
+ *
+ * 运行：node tests/stand.test.mjs
+ */
+import {createRequire} from "node:module";
+import {dirname, join} from "node:path";
+import {fileURLToPath} from "node:url";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const pluginDir = join(here, "..");
+const require = createRequire(import.meta.url);
+
+const {buildStand, solvePageSize} = require(join(pluginDir, "src", "stand.js"));
+const {sampleCards, emptyCard, cardToParams} = require(join(pluginDir, "src", "cards.js"));
+const core = require(join(pluginDir, "src", "core.js"));
+
+let pass = 0;
+const fails = [];
+const check = (name, fn) => {
+    try {
+        fn();
+        pass++;
+    } catch (e) {
+        fails.push(name + " —— " + e.message);
+    }
+};
+const assert = (cond, msg) => {
+    if (!cond) {
+        throw new Error(msg);
+    }
+};
+/** 剔除每次运行都会变的字段（stats.ms 是生成耗时）。 */
+const stable = (v) => {
+    if (Array.isArray(v)) {
+        return v.map(stable);
+    }
+    if (v && typeof v === "object") {
+        const o = {};
+        for (const k of Object.keys(v)) {
+            if (k === "stats" && v[k] && typeof v[k] === "object") {
+                const s = Object.assign({}, v[k]);
+                delete s.ms;
+                o[k] = stable(s);
+            } else {
+                o[k] = stable(v[k]);
+            }
+        }
+        return o;
+    }
+    return v;
+};
+
+const cards = sampleCards();
+const base = {width: 720, autoPage: true, page: 1, aerial: true, aerialK: 1, lod: true, mycelium: true};
+
+/* ---------- 词卡与参数映射 ---------- */
+check("示例词卡与原型词表一一对应", () => {
+    assert(cards.length === core.WORDS.length, "数量不一致：" + cards.length);
+    cards.forEach((c, i) => {
+        assert(c.word === core.WORDS[i].w, "第 " + i + " 张词形不一致");
+    });
+});
+
+check("cardToParams：骨架 / 叶色 / 果实 / 枯萎", () => {
+    const c = emptyCard("normality", "doc-1");
+    c.pos = "n";
+    c.affix = "-ity";
+    c.refs = 7;
+    c.pickedIdx = [0, 3];
+    c.stage = "小树";
+    c.leafTier = "normal";
+    c.overdue = 0.4;
+    const p = cardToParams(c);
+    assert(p.skeleton === "n", "骨架应为 n，实际 " + p.skeleton);
+    assert(p.affixFam === "nsuf", "词缀族应为 nsuf，实际 " + p.affixFam);
+    assert(p.tone === core.affixTone("nsuf"), "叶色档位与词缀族不一致");
+    assert(p.fruits === 7 && p.picked === 2, "果实 / 已摘数量不对");
+    assert(p.growth === 0.5, "小树 growth 应为 0.5，实际 " + p.growth);
+    assert(p.leafAmount === 0.5, "normal 档 leafAmount 应为 0.5");
+    assert(Math.abs(p.wither - 0.4) < 1e-9, "逾期比例应直接驱动枯萎");
+    assert(p.seed === "doc-1", "种子应取文档 ID");
+});
+
+check("cardToParams：未知词性 / 未知词缀 / 越界值都有兜底", () => {
+    const c = emptyCard("xyz", "");
+    c.pos = "不存在的词性";
+    c.affix = "-qqq";
+    c.syl = 99;
+    c.overdue = 5;
+    c.stage = "没这个阶段";
+    c.leafTier = "没这个档";
+    const p = cardToParams(c);
+    assert(p.skeleton === "n", "未知词性应退回 n");
+    assert(p.affixFam === "none", "未知词缀应归入无词缀");
+    assert(p.syllables === 4, "音节数应封顶 4，实际 " + p.syllables);
+    assert(p.wither === 1, "逾期比例应夹到 1");
+    assert(p.growth === 0 && p.leafAmount === 0, "未知阶段 / 档位应退回 0");
+    assert(p.seed === "xyz", "没有文档 ID 时种子退回词形");
+});
+
+/* ---------- 模型结构 ---------- */
+check("buildStand：模型结构完整", () => {
+    const m = buildStand(cards, base);
+    for (const k of ["w", "h", "trees", "labels", "hotspots", "ground", "mycelium", "layout", "paging", "metrics"]) {
+        assert(k in m, "缺少字段 " + k);
+    }
+    assert(m.w === 720, "宽度应为 720");
+    assert(m.trees.length === m.paging.shown, "树数应等于本页树数");
+    assert(m.hotspots.length === m.trees.length, "热区数应等于树数");
+});
+
+check("buildStand：确定性（同输入必同输出）", () => {
+    const a = stable(buildStand(cards, base));
+    const b = stable(buildStand(cards, base));
+    assert(JSON.stringify(a) === JSON.stringify(b), "两次生成结果不同");
+});
+
+check("buildStand：按 y 排序绘制（近的盖住远的）", () => {
+    const m = buildStand(cards, base);
+    assert(m.metrics.sorted === true, "指标 sorted 应为 true");
+    for (let i = 1; i < m.trees.length; i++) {
+        assert(m.trees[i - 1].y <= m.trees[i].y + 0.01, "第 " + i + " 棵树违反 y 递增");
+    }
+});
+
+check("buildStand：热区与树冠包围盒一致", () => {
+    const m = buildStand(cards, base);
+    const byId = new Map(m.trees.map((t) => [t.id, t]));
+    m.hotspots.forEach((h) => {
+        const t = byId.get(h.id);
+        assert(t, "热区 " + h.id + " 找不到对应的树");
+        const b = t.bounds;
+        const x = t.x + b.minX * t.scale;
+        const y = t.y + b.minY * t.scale;
+        const w = (b.maxX - b.minX) * t.scale;
+        const hh = (b.maxY - b.minY) * t.scale;
+        assert(Math.abs(h.x - x) < 1e-6 && Math.abs(h.y - y) < 1e-6, "热区位置与包围盒不符");
+        assert(Math.abs(h.w - w) < 1e-6 && Math.abs(h.h - hh) < 1e-6, "热区尺寸与包围盒不符");
+    });
+});
+
+check("buildStand：词按字母 A→Z 排", () => {
+    const m = buildStand(cards, base);
+    const words = m.trees.map((t) => t.info.word.toLowerCase()).sort();
+    const first = m.paging.page === 1 ? m.trees.map((t) => t.info.word.toLowerCase()) : null;
+    if (first) {
+        const sortedAll = cards.map((c) => c.word.toLowerCase()).sort().slice(0, m.paging.shown);
+        assert(JSON.stringify(first.slice().sort()) === JSON.stringify(sortedAll),
+            "本页的词应是字母序最前面的那些");
+    }
+    assert(words.length === m.trees.length, "词数与树数不一致");
+});
+
+/* ---------- 分页 ---------- */
+check("分页：per / pages / page / shown 自洽", () => {
+    const m = buildStand(cards, base);
+    const p = m.paging;
+    assert(p.total === cards.length, "总数不对");
+    assert(p.pages === Math.max(1, Math.ceil(p.total / p.per)), "页数与 per 不自洽");
+    assert(p.page >= 1 && p.page <= p.pages, "页码越界");
+    assert(p.shown === Math.min(p.per, p.total - (p.page - 1) * p.per), "本页树数不对");
+});
+
+check("分页：翻页拿到的是不同的树", () => {
+    const p1 = buildStand(cards, Object.assign({}, base, {pageSize: 5, autoPage: false, page: 1}));
+    const p2 = buildStand(cards, Object.assign({}, base, {pageSize: 5, autoPage: false, page: 2}));
+    const w1 = p1.trees.map((t) => t.info.word).sort();
+    const w2 = p2.trees.map((t) => t.info.word).sort();
+    assert(p1.paging.pages === 3, "14 棵 / 每页 5 棵应为 3 页，实际 " + p1.paging.pages);
+    assert(w1.length === 5 && w2.length === 5, "每页应 5 棵");
+    assert(w1.some((w) => !w2.includes(w)), "两页的词不应完全相同");
+});
+
+check("分页：页码越界时夹到最后一页", () => {
+    const m = buildStand(cards, Object.assign({}, base, {pageSize: 5, autoPage: false, page: 99}));
+    assert(m.paging.page === 3, "应夹到第 3 页，实际 " + m.paging.page);
+});
+
+check("自动分页：画布越窄每页树越少", () => {
+    const wide = solvePageSize(cards, 720, {});
+    const narrow = solvePageSize(cards, 420, {});
+    assert(narrow.per <= wide.per, "窄画布每页树数不应更多（" + narrow.per + " vs " + wide.per + "）");
+    assert(wide.per >= 1 && narrow.per >= 1, "每页至少 1 棵");
+});
+
+/* ---------- 指标 ---------- */
+check("指标：不出界、不裁切、可辨", () => {
+    const m = buildStand(cards, base);
+    const mm = m.metrics;
+    assert(mm.out === 0, "有树出界：" + mm.out);
+    assert(mm.cut === 0, "有树冠被裁切：" + mm.cut);
+    assert(mm.legible === true, "平均冠宽 " + Math.round(mm.crown) + "px 不可辨（应 ≥ 46）");
+    assert(mm.rows >= 1, "排数应 ≥ 1");
+});
+
+check("指标：手动塞满一页会被判不可辨（说明指标真的在测）", () => {
+    const many = [];
+    for (let i = 0; i < 200; i++) {
+        const c = emptyCard("word" + i, "doc-" + i);
+        c.stage = "成材";
+        c.leafTier = "full";
+        many.push(c);
+    }
+    const m = buildStand(many, {width: 720, autoPage: false, pageSize: 0, page: 1, aerial: true, lod: true, mycelium: false});
+    assert(m.metrics.legible === false, "200 棵塞一页应判不可辨，实际冠宽 " + Math.round(m.metrics.crown));
+});
+
+/* ---------- 边界 ---------- */
+check("空词表：不抛错，模型为空", () => {
+    const m = buildStand([], base);
+    assert(m.trees.length === 0 && m.hotspots.length === 0, "空词表不应有树");
+    assert(m.paging.total === 0, "总数应为 0");
+});
+
+check("枯萎：逾期比例 ≥ 1 的树阶段为「枯萎」", () => {
+    const c = emptyCard("withered", "doc-w");
+    c.stage = "小树";
+    c.leafTier = "normal";
+    c.overdue = 1;
+    const m = buildStand([c], {width: 720, autoPage: false, pageSize: 1, page: 1, aerial: false, lod: true, mycelium: false});
+    assert(m.trees[0].info.stage === "枯萎", "阶段应为枯萎，实际 " + m.trees[0].info.stage);
+});
+
+check("词卡改动只影响那棵树（种子固定）", () => {
+    const a = emptyCard("alpha", "doc-a");
+    const b = emptyCard("beta", "doc-b");
+    a.stage = b.stage = "小树";
+    a.leafTier = b.leafTier = "normal";
+    const before = stable(buildStand([a, b], {width: 720, autoPage: false, pageSize: 2, page: 1, aerial: false, lod: true, mycelium: false}));
+    b.affix = "-ity";           // 只改 beta 的叶色族
+    const after = stable(buildStand([a, b], {width: 720, autoPage: false, pageSize: 2, page: 1, aerial: false, lod: true, mycelium: false}));
+    const treeOf = (m, id) => m.trees.find((t) => t.info.cardId === id);
+    assert(JSON.stringify(treeOf(before, "doc-a")) === JSON.stringify(treeOf(after, "doc-a")),
+        "未改动的树不应变化");
+    assert(JSON.stringify(treeOf(before, "doc-b")) !== JSON.stringify(treeOf(after, "doc-b")),
+        "改动的树应该变化");
+});
+
+/* ---------- 汇总 ---------- */
+console.log("林分视图：" + pass + " 项通过，" + fails.length + " 项失败");
+if (fails.length) {
+    fails.forEach((f) => console.error("  ✗ " + f));
+    process.exit(1);
+}

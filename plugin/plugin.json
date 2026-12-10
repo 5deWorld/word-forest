@@ -1,0 +1,37 @@
+{
+  "name": "word-forest",
+  "author": "muji_a",
+  "url": "https://github.com/5deWorld/word-forest",
+  "version": "0.1.0",
+  "minAppVersion": "3.8.0",
+  "backends": [
+    "all"
+  ],
+  "frontends": [
+    "desktop",
+    "desktop-window",
+    "browser-desktop"
+  ],
+  "disabledInPublish": true,
+  "displayName": {
+    "zh_CN": "词林",
+    "default": "Word Forest"
+  },
+  "description": {
+    "zh_CN": "在思源里种一片词林：每个单词是一棵树，复习是浇水，逾期会落叶枯萎。",
+    "default": "Grow a word forest in SiYuan: every word is a tree, review is watering, overdue leaves wither."
+  },
+  "readme": {
+    "zh_CN": "README.md",
+    "default": "README.md"
+  },
+  "keywords": [
+    "英语",
+    "单词",
+    "记忆",
+    "复习",
+    "森林",
+    "word",
+    "forest"
+  ]
+}
