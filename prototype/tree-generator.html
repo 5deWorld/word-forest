@@ -45,6 +45,15 @@ button.act:hover{filter:brightness(0.96)}
 .hot{position:absolute;background:transparent;border:0;padding:0;margin:0;cursor:pointer;border-radius:8px;pointer-events:auto}
 .hot:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .hot:hover{background:color-mix(in srgb,var(--accent) 10%,transparent)}
+/* 森林视图的树热区：不画方块底色，高亮交给树本身（压暗其余的树） */
+.hot.treehot:hover{background:transparent}
+/* 详情档的果实热区：只负责「点得到」，看不见 —— 高亮走果实本身（与叶片一样提亮），不画圈 */
+.hot.fruithot{border-radius:50%;background:transparent;box-shadow:none}
+.hot.fruithot:hover{background:transparent;box-shadow:none}
+/* 悬停时浮出的单词 */
+.hotlab{display:none;z-index:8;padding:2px 10px;border-radius:999px;background:var(--panel);border:1px solid var(--line);
+  box-shadow:0 3px 12px rgba(0,0,0,.22);pointer-events:none}
+.hotlab b{font-size:13.5px}
 #tip{position:absolute;display:none;z-index:9;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:6px 9px;font-size:11.5px;box-shadow:0 4px 14px rgba(0,0,0,.14);pointer-events:none;max-width:230px}
 #tip b{font-size:13px}
 #stats{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:11.5px;color:var(--muted)}
@@ -87,7 +96,7 @@ button.act:hover{filter:brightness(0.96)}
   <fieldset><legend>引用与特殊词形（静态数据）</legend>
     <div class="row"><label>引用次数→果</label><div class="ctl"><input type="range" data-k="fruits" min="0" max="60" step="1"><span class="val" data-v="fruits"></span></div></div>
     <div class="row"><label>已摘</label><div class="ctl"><input type="range" data-k="picked" min="0" max="60" step="1"><span class="val" data-v="picked"></span></div></div>
-    <div class="hint">每被文章引用一次结一颗果。树上最多渲染 <b>48</b> 颗：<b>显示数 = min(48, 引用数 − 已摘数)</b>。引用 50 次时显示 48，摘 2 次仍显示 48，摘第 3 次才变成 47。摘走的果不再回到树上，只能去「仓库」看。</div>
+    <div class="hint">每被文章引用一次结一颗果。<b>在「单树详情」里点哪颗就摘哪颗</b>，摘下来的果不再回到树上，只能去「仓库」看；其余的果留在原位，不跳位。挂点池共 <b>48</b> 个位子，序号 ≥ 48 的果要等它的位子空出来才会出现。</div>
     <div class="row"><label>名词特殊词形→梅花</label><div class="ctl"><input type="range" data-k="formsNoun" min="0" max="6" step="1"><span class="val" data-v="formsNoun"></span></div></div>
     <div class="row"><label>动词特殊词形→蝶形花</label><div class="ctl"><input type="range" data-k="formsVerb" min="0" max="6" step="1"><span class="val" data-v="formsVerb"></span></div></div>
     <div class="row"><label>其他词性→铃形花</label><div class="ctl"><input type="range" data-k="formsOther" min="0" max="6" step="1"><span class="val" data-v="formsOther"></span></div></div>
@@ -113,13 +122,15 @@ button.act:hover{filter:brightness(0.96)}
       <button class="act" id="btnWater" style="margin:0">浇水</button>
       <button class="act" id="btnFert" style="margin:0">施肥</button>
       <button class="act" id="btnPick" style="margin:0">摘果</button></div></div>
-    <div class="hint">浇水 / 施肥推进当前树的生长与叶量、缓解枯萎；摘果把最早结的那颗收进仓库，树上不再渲染它。统计跨词累计。</div>
+    <div class="hint">浇水 / 施肥推进当前树的生长与叶量、缓解枯萎；「摘果」按钮摘最早结的、还没摘的那颗 —— 想摘指定的果，直接在画布上点它。统计跨词累计。</div>
     <div id="ledger"></div>
   </fieldset>
 
-  <fieldset><legend>林分视图</legend>
+  <fieldset><legend>林分 / 森林视图</legend>
     <div class="row"><label>树总数</label><div class="ctl"><input type="range" data-k="forestN" min="6" max="300" step="1"><span class="val" data-v="forestN"></span></div></div>
-    <div class="row"><label>画布宽度</label><div class="ctl"><input type="range" data-k="forestW" min="320" max="1000" step="20"><span class="val" data-v="forestW"></span></div></div>
+    <div class="row"><label>画布 / 卡片宽</label><div class="ctl"><input type="range" data-k="forestW" min="320" max="1000" step="20"><span class="val" data-v="forestW"></span></div></div>
+    <div class="row"><label>卡片高宽比</label><div class="ctl"><input type="range" data-k="forestK" min="0.6" max="1.6" step="0.05"><span class="val" data-v="forestK"></span></div></div>
+    <div class="hint"><b>森林树园是一张卡片</b>：宽不超过上面这个值，<b>树多了往纵向加排、树变小，卡片不会越拉越宽</b>。高宽比 1.00 = 正方形。<b>郁郁葱葱全靠树冠密铺</b>：后排没有树干，行距只按冠高算（约为冠高的 0.36），冠与冠大幅交叠；每排脚下那片墨绿阴影带已去掉。<b>短语与组合出的专有名词（多词条目）不进森林</b>，站在森林前方的草原上，<b>一律画成低矮的灌木</b>（贴地、无树干、无牌），不是高树干顶一个树冠；森林里<b>只有最前排的树画树干</b>，它与后一排站在同一条地平线上，后一排的树冠正好填满树干之间的空隙。<b>森林档不做景深</b>：所有排用同一族绿，远近只靠「后排不画树干 + 树更小 + 受光逐排递减」表达。<b>受光逐排递减</b>：每一排都有光，越远越淡，一律是渐变罩光；<b>森林档也不画枯萎</b>（灰绿树冠在密铺的林子里是一块脏斑）。</div>
     <div class="row"><label>每页树数</label><div class="ctl"><input type="range" data-k="pageSize" min="0" max="40" step="4"><span class="val" data-v="pageSize"></span></div></div>
     <div class="row"><label>自动分页</label><div class="ctl"><input type="checkbox" data-k="autoPage"></div></div>
     <div class="row"><label>当前页</label><div class="ctl"><input type="range" data-k="page" min="1" max="1" step="1"><span class="val" data-v="page"></span></div></div>
@@ -128,7 +139,7 @@ button.act:hover{filter:brightness(0.96)}
     <div class="row"><label>空气透视</label><div class="ctl"><input type="checkbox" data-k="aerial"></div></div>
     <div class="row"><label>透视强度</label><div class="ctl"><input type="range" data-k="aerialK" min="0" max="1.6" step="0.05"><span class="val" data-v="aerialK"></span></div></div>
     <div class="row"><label>林间雾气</label><div class="ctl"><input type="checkbox" data-k="mist"></div></div>
-    <div class="hint">远近靠颜色表达，不是靠缩小和半透明：远景暗部先变浅、饱和度下降、向偏冷的大气色靠拢；近景暗部压实、饱和度略提、略偏暖。雾气夹在两排之间，只盖远排的脚下。</div>
+    <div class="hint"><b>下面这三项只对「林分视图」生效</b>（森林视图已去掉景深与雾气）。林分视图的远近靠颜色表达，不是靠缩小和半透明：远景暗部先变浅、饱和度下降、向偏冷的大气色靠拢；近景暗部压实、饱和度略提、略偏暖。</div>
     <div class="row"><label>LOD 分级</label><div class="ctl"><input type="checkbox" data-k="lod"></div></div>
     <div class="row"><label>地块点缀</label><div class="ctl"><input type="checkbox" data-k="decor"></div></div>
   </fieldset>
@@ -875,6 +886,19 @@ function fruitKindOf(p){
    这样 30 颗果也不会糊成一团；间距不够时逐轮放宽，保证池子一定填得满。
    dy = 果实 / 花相对挂点的垂挂偏移（间距按实际落点算，而不是按枝条上的点算）。 */
 const FRUIT_POOL=48,FLOWER_POOL=18;
+/* 已摘果实的序号集合。
+   p.pickedIdx（数组）= 点哪颗摘哪颗的结果；没有这个字段时退回老语义：已摘 = 前 p.picked 颗。
+   序号超出引用次数的部分会被丢掉 —— 引用次数被调小时，摘下来的果不会凭空多出来。 */
+function pickedIdxOf(p,refs){
+  const out=new Set();
+  if(Array.isArray(p.pickedIdx)){
+    p.pickedIdx.forEach(i=>{const n=Math.round(+i);if(n>=0&&n<refs)out.add(n);});
+  }else{
+    const c=clamp(Math.round(+p.picked||0),0,refs);
+    for(let i=0;i<c;i++)out.add(i);
+  }
+  return out;
+}
 function hangPool(st,seed,n,t0,minD,dy){
   const brs=(st.brs||[]).filter(b=>polyLen(b)>5);
   if(!brs.length)return [];
@@ -920,6 +944,7 @@ function generateTree(p){
   if(p.withSoil&&p.decor)prims.push(...decorPrims(rngD));
 
   let total=0,vis=0,nFruit=0,nFlower=0;
+  const fruitList=[];                         // {i,x,y,r}：树上实际渲染的每一颗果
   const st=g<0.1?null:buildStructure(p,sk,rngS,g);
   const plan=st?st.plan:trunkPlan(p.etym,p.root);
 
@@ -971,23 +996,30 @@ function generateTree(p){
     const fj=[],lj=[];for(let i=0;i<FRUIT_POOL;i++)fj.push([jf()*2-1,jf()*2-1,jf()]);
     for(let i=0;i<FLOWER_POOL;i++)lj.push([jl()*2-1,jl()*2-1,jl()]);
 
-    /* 果实 = 文章引用次数，可被摘取。
-       摘走的果不再渲染；树上最多渲染 FRUIT_POOL 颗：显示数 = min(48, 引用数 − 已摘数)。
-       例：引用 50 次 → 显示 48；摘 2 次仍显示 48（窗口滑到 #2–#49）；摘第 3 次才变成 47。
-       窗口内第 k 颗果永远挂在第 (picked+k) 个挂点 —— 已经挂着的果不会跳位。 */
+    /* 果实 = 文章引用次数，**点哪颗就摘哪颗**。
+       摘走的果不再渲染；挂点按序号固定 —— 第 i 颗果（第 i+1 次引用）永远挂在挂点池第 i 位，
+       所以无论摘掉哪一颗，剩下已经挂着的果都不会跳位。
+       池子只有 FRUIT_POOL 个位子：序号 ≥ 48 的果要等它的位子空出来（i−48 被摘掉）才会渲染；
+       位子还被占着就先不画 —— 宁可少画几颗，也不让两颗果叠在同一个挂点上。 */
     const kind=fruitKindOf(p);
     const refs=Math.max(0,Math.round(+p.fruits||0));
-    const picked=clamp(Math.round(+p.picked||0),0,refs);
-    const shownF=Math.min(FRUIT_POOL,refs-picked);
-    const cap=lod==='garden'?Math.min(3,shownF):shownF;
+    const pickedSet=pickedIdxOf(p,refs);
+    const picked=pickedSet.size;
+    const maxShow=lod==='garden'?3:FRUIT_POOL;
     const fit=clamp((fpool.md||fr*2.1)/(fr*2.1),0.62,1);
-    for(let k=0;k<cap;k++){
-      const i=picked+k;                        // 果序号 = 第 i+1 次引用
-      const a=fpool[i%fpool.length];if(!a)break;
+    const taken=new Set();
+    for(let i=0;i<refs&&nFruit<maxShow;i++){
+      if(pickedSet.has(i))continue;            // 已摘的不再渲染
+      if(!fpool.length)break;
+      const slot=i%fpool.length;
+      if(taken.has(slot))continue;             // 位子被序号更小的果占着：等它被摘掉再出现
+      const a=fpool[slot];if(!a)break;
+      taken.add(slot);
       const j=fj[i%FRUIT_POOL],rr=fr*(0.70+0.20*j[2])*fit;
       const fx=a.x+j[0]*rr*0.55,fy=a.y+rr*1.35+j[1]*rr*0.30;
       fruitPrims(kind,fx,fy,rr,(j[2]-0.5)*0.5,fruitCol(kind),lod==='detail'&&rr>3.6,a.x,a.y)
         .forEach(q=>prims.push({k:'fruit',z:10,f:q.f,d:q.d,fruit:i,fk:kind,len:lettersOf(seed).length}));
+      fruitList.push({i,x:fx,y:fy,r:rr});       // 供交互层定位：点哪颗摘哪颗
       nFruit++;
     }
     /* 花 = 特殊词形。名词与动词用不同花形，颜色也不同，一眼能分开。 */
@@ -1028,10 +1060,11 @@ function generateTree(p){
   }
   prims.sort((a,b)=>a.z-b.z);
   const colors=new Set(prims.map(q=>q.f));
-  const refs=Math.max(0,Math.round(+p.fruits||0)),picked=clamp(Math.round(+p.picked||0),0,refs);
-  return{prims,scale:0.34+0.66*g,bounds:B,
+  const refs=Math.max(0,Math.round(+p.fruits||0)),picked=pickedIdxOf(p,refs).size;
+  return{prims,scale:0.34+0.66*g,bounds:B,fruits:fruitList,
     stats:{leaves:total,visible:vis,prims:prims.length,colors:colors.size,ms:Date.now()-t0,
-      fruits:nFruit,flowers:nFlower,seed,refs,picked,shown:Math.min(FRUIT_POOL,refs-picked),
+      fruits:nFruit,flowers:nFlower,seed,refs,picked,shown:nFruit,
+      pending:Math.max(0,refs-picked-nFruit),   // 引用太多、挂点被占而暂时画不出来的果
       fruitKind:fruitKindOf(p),plan}};
 }
 
@@ -1045,17 +1078,21 @@ function generateTree(p){
  *   · 不画单片叶。树冠 = 若干扁圆团簇（每层合并成一个 path），靠团与团重叠出体积
  *   · 树形是「伞形冠」：最宽处在冠的中上部，冠底收窄并压一块暗面 —— 绝不下大上小
  *   · 允许树与树大量重叠（单树档要求重叠 ≤42%，森林档反而追求重叠）
- *   · 颜色按画里的空气透视走一条「绿」的色带：近 = 暖而深，远 = 冷而淡（色相向蓝绿转，
- *     不只是变灰）—— 画里远近的绿不是同一个绿
- *   · 光照与阴影只决定深浅：亮层统一偏左上、暗层偏右下，全林受光方向一致
+ *   · **不做景深**：所有排用同一族绿的三层明暗（暗 / 主 / 亮），远近只靠
+ *     「后排不画树干 + 树更小 + 受光逐排递减」表达，不靠颜色变淡变冷，也没有雾
+ *   · 光照与阴影只决定近处的深浅：亮层统一偏左上、暗层偏右下，全林受光方向一致
  *   · 词根配色与花果都不进森林（那是单树档的身份证与状态信号）
+ *   · 短语与组合出的专有名词不进森林：它们站在前方的草原上，一律是低矮的灌木
  * ============================================================ */
 const GROVE_SK={
   n:  {name:'圆冠',rx:30,ry:22,trunkH:20,clumps:9,shape:'dome'},
   adj:{name:'尖冠',rx:16,ry:32,trunkH:14,clumps:9,shape:'spire'},
   v:  {name:'藤本',rx:24,ry:19,trunkH:0, clumps:8,shape:'dome',stake:true},
   phr:{name:'灌木',rx:28,ry:14,trunkH:0, clumps:7,shape:'dome'},
-  pn: {name:'纪念',rx:26,ry:26,trunkH:30,clumps:10,shape:'dome',plaque:true}
+  /* 专名（组合出的专有名词，如 Shandong Normal University）与短语**画成同一种低矮灌木** ——
+     它们都是多词条目，站在森林前方的草原上，不该是一根高树干顶着一个树冠。
+     参数与 phr 完全一致（无树干、无牌），所以在草原上两者看起来一模一样。 */
+  pn: {name:'灌木',rx:28,ry:14,trunkH:0, clumps:7,shape:'dome'}
 };
 const GROVE_RX=30;
 const GROVE_UNIT_H=Math.max.apply(null,Object.keys(GROVE_SK).map(k=>GROVE_SK[k].trunkH+GROVE_SK[k].ry*2));
@@ -1065,90 +1102,105 @@ function groveProfile(shape,t){
   if(shape==='spire')return t<0.28?lerp(0.70,1,Math.sin(t/0.28*Math.PI/2)):Math.pow(Math.max(0,1-(t-0.28)/0.72),0.9);
   return t<0.5?lerp(0.64,1,Math.sin(t/0.5*Math.PI/2)):Math.sqrt(Math.max(0,1-Math.pow((t-0.5)/0.5,2)));
 }
-/* 森林档只用一族绿，但「远近」走的是色带而不是同色变淡：
-     近（d=0）：暖而深 —— 暗 #12382a / 主 #2a7236 / 亮 #74b043（偏黄的受光绿）
-     远（d=1）：冷而淡 —— 暗 #7aa79b / 主 #a0c8ba / 亮 #cbe6d8（偏蓝的空气绿）
-   画里远近的绿差在色相上：近处绿里带黄，远处绿里带蓝。 */
-const GROVE_RAMP={
-  s0:['#12382a','#1b4f38','#3d7868','#7aa79b'],
-  s1:['#2a7236','#38884a','#6ba68b','#a0c8ba'],
-  s2:['#63a23c','#7dbb52','#a0d19e','#cbe6d8']
-};
-const GROVE_WITHER='#8e9a57',GROVE_SKY='#eaf3ef',GROVE_INNER='#0b2218';
-function rampColor(arr,d){const x=clamp(d,0,1)*(arr.length-1),i=Math.min(arr.length-2,Math.floor(x));return mix(arr[i],arr[i+1],x-i);}
-function groveGreen(depth,light,shade,wr){
-  const dk=clamp(depth,0,1);
-  let c=rampColor(GROVE_RAMP['s'+shade],dk);
+/* 森林档只用一族绿，三层明暗：暗 #12382a / 主 #2a7236 / 亮 #63a23c。
+   **不做景深** —— 远近不靠颜色变淡变冷，只靠「后排不画树干 + 树更小 + 受光逐排递减」。 */
+const GROVE_RAMP={s0:'#12382a',s1:'#2a7236',s2:'#63a23c'};
+const GROVE_SKY='#eaf3ef';
+/* 受光逐排递减：最前排 1，往后每退一排，强度向 GROVE_HL_FLOOR 指数衰减（每排 ×GROVE_HL_DECAY）。
+   兜底值是**渐近线**而不是硬下限 —— 排与排之间永远严格递减，不会在某一排突然「断光」，
+   再远的排也留一层微光。受光层一律画成渐变罩光，越远越淡。 */
+const GROVE_HL_DECAY=0.62,GROVE_HL_FLOOR=0.10;
+/* 森林档的绿：暗 / 主 / 亮三层。
+   tv = 明暗差异（0–1）：近处的树「有深有浅」，远排 tv=0 一律基础主色（平涂，不做景深）。
+   受光强度是另一个参数 hl（见 generateGroveTree）—— 两者分开：远排可以有很淡的受光，
+   但底色不许被改。 */
+function groveGreen(light,shade,tv){
+  const h=clamp(tv==null?1:tv,0,1);
+  let c=GROVE_RAMP['s'+shade];
   /* 光照：受光的树整体向亮层靠、背阴的树整体向暗层靠 —— 同一片林子里有深有浅 */
-  const L=(clamp(light,0,1)-0.5)*2;
-  if(L>0)c=mix(c,rampColor(GROVE_RAMP.s2,dk),L*0.30);
-  else if(L<0)c=mix(c,rampColor(GROVE_RAMP.s0,dk),-L*0.40);
-  /* 枯萎：转橄榄灰绿（仍在绿色族内）。暗层少转一点，保住明暗关系 */
-  if(wr>0)c=mix(c,mix(GROVE_WITHER,'#a9a892',wr*0.5),clamp(wr*0.82*(shade===0?0.7:1),0,1));
+  const L=(clamp(light,0,1)-0.5)*2*h;
+  if(L>0)c=mix(c,GROVE_RAMP.s2,L*0.36);
+  else if(L<0)c=mix(c,GROVE_RAMP.s0,-L*0.46);
   return c;
 }
-/* 林下阴影：每排树冠脚下那一大片「看不到里面」的黑绿 */
-function groveInner(depth){return mix(rampColor(GROVE_RAMP.s0,depth),GROVE_INNER,0.38);}
 function generateGroveTree(p){
   const t0=Date.now();
   const gs=GROVE_SK[p.skeleton]||GROVE_SK.n;
   const seed=String(p.seed||'seed');
   const rng=mulberry32(hashStr(seed+':grove'));
   const R=(a,b)=>a+(b-a)*rng();
-  const g=clamp(+p.growth,0,1),wr=clamp(+p.wither,0,1),la=clamp(+p.leafAmount,0,1);
-  const depth=clamp(+p.depth||0,0,1);
-  const ak=p.aerialK==null?1:+p.aerialK;      // 透视强度（0 = 关掉）
+  const g=clamp(+p.growth,0,1),la=clamp(+p.leafAmount,0,1);
+  /* 森林档不画枯萎：枯萎的橄榄灰绿树冠在密铺的林子里是一块脏斑，直接去掉。
+     枯萎只留给单树档 / 林分档去表达（p.wither 传进来也不生效）。 */
+  const wr=0;
+  /* 森林档不做景深：远近只靠「后排不画树干 + 树更小」表达，不靠颜色变淡变冷。
+     所以 depth / aerialK 一律归零（传进来也不生效），aerial() 变成恒等。 */
+  const depth=0,ak=0;
   const light=clamp(p.light==null?0.5:+p.light,0,1);
+  /* 受光强度 hl（0–1）：**逐排递减** —— 最前排 1，每退一排向 GROVE_HL_FLOOR 指数衰减（×GROVE_HL_DECAY）。
+     受光层一律画成渐变罩光，越远越淡；再远的排也留一层微光，不会在某一排突然「断光」。
+     明暗差异 tv（0–1）是另一回事：近处的树才「有深有浅」+ 画冠底暗面 / 暗边 / 叶团纹理；
+     远排 tv=0，底色一律基础主色、不画暗层 —— 远排铺暗层会漏出黑绿碎片，树一多就成了噪点墙。 */
+  const hl=clamp(p.hl==null?1:+p.hl,0,1);
+  const tv=clamp(p.tv==null?1:+p.tv,0,1);
   const prims=[];
-  const B={minX:-gs.rx,maxX:gs.rx,minY:-(gs.trunkH+gs.ry*2),maxY:4};
+  /* trunk=false：后排的树只画树冠 —— 冠底直接压在林下阴影上，看不到树干。
+     森林里只有最前排的树才交代树干（见 viewGrove）。 */
+  const showTrunk=p.trunk!==false;
+  const trunkH=showTrunk?gs.trunkH:0;
+  const B={minX:-gs.rx,maxX:gs.rx,minY:-(trunkH+gs.ry*2),maxY:4};
   /* 冠幅随生长与叶量变化：稀疏档冠幅缩小、团簇变少，露出枝干 */
   const fullness=clamp(0.30+0.70*g,0,1)*clamp(0.45+0.55*la,0,1)*(1-0.45*wr);
-  const rx=gs.rx*(0.58+0.42*fullness),ry=gs.ry*(0.58+0.42*fullness);
-  const cy=-(gs.trunkH+ry);                    // 冠心：冠底正好落在树干顶端
+  /* 森林档要靠树冠密铺成片：冠幅设一个下限（crownFloor），稀疏 / 枯萎的树也只缩到这么大，
+     否则后排会漏出背景，密铺就断了 */
+  const cf=p.crownFloor==null?0:clamp(+p.crownFloor,0,1);
+  const ck=Math.max(0.58+0.42*fullness,cf);
+  const rx=gs.rx*ck,ry=gs.ry*ck;
+  const cy=-(trunkH+ry);                        // 冠心：冠底正好落在树干顶端（无树干时落在地面）
   if(g<0.08){
     /* 种子 / 幼苗：森林里就是一个小土包加一点绿 */
     prims.push({k:'mound',z:1,f:aerial(mix('#8a6a4a','#6f553d',0.4),depth,{k:ak,lift:1.0}),d:dstr(ellipse(0,0,7,3.2))});
-    if(g>0.03)prims.push({k:'sprout',z:2,f:groveGreen(depth,light,2,wr),d:dstr(xf(LEAF.ellipse,0,-4,-1.9,5.2))});
+    if(g>0.03)prims.push({k:'sprout',z:2,f:groveGreen(light,2,tv),d:dstr(xf(LEAF.ellipse,0,-4,-1.9,5.2))});
     B.minY=-9;B.minX=-8;B.maxX=8;
   }else{
-    /* 树干：冠底以下露出一截，冠底以上埋进树冠里 */
-    if(gs.trunkH>0){
-      const tw=gs.plaque?6.6:4.8,th=gs.trunkH+ry*0.5,fl=1.4;
+    /* 树干：冠底以下露出一截，冠底以上埋进树冠里。
+       森林档的树干粗细 / 高矮 / 倾斜都带一点随机 —— 前排才不像一排栅栏；
+       专名的「牌」在森林档不画（太小，密铺的林子里像贴了一圈胶布） */
+    if(showTrunk&&gs.trunkH>0){
+      const tw=4.8*R(0.82,1.22),th=gs.trunkH*R(0.86,1.16)+ry*0.5,fl=1.4,lean=R(-1.6,1.6);
       const tc=mix(TRUNK.main,TRUNK.dead,wr*0.85);
       prims.push({k:'trunk',z:2,f:aerial(tc,depth,{k:ak,lift:1.05}),
-        d:dstr([['M',-tw/2-fl,0],['L',-tw*0.34,-th],['L',tw*0.34,-th],['L',tw/2+fl,0],['Z']])});
+        d:dstr([['M',-tw/2-fl,0],['L',-tw*0.34+lean,-th],['L',tw*0.34+lean,-th],['L',tw/2+fl,0],['Z']])});
       prims.push({k:'trunk',z:2.1,f:aerial(mix(TRUNK.dark,TRUNK.dead,wr*0.85),depth,{k:ak,lift:1.05}),
-        d:dstr([['M',tw*0.10,0],['L',tw*0.08,-th],['L',tw*0.34,-th],['L',tw/2+fl,0],['Z']])});
-      if(gs.plaque)prims.push({k:'plaque',z:2.2,f:aerial(TRUNK.plaque,depth,{k:ak,lift:0.8}),
-        d:dstr([['M',-3.6,-gs.trunkH*0.5-2.4],['L',3.6,-gs.trunkH*0.5-2.4],['L',3.6,-gs.trunkH*0.5+2.4],['L',-3.6,-gs.trunkH*0.5+2.4],['Z']])});
+        d:dstr([['M',tw*0.10,0],['L',tw*0.08+lean,-th],['L',tw*0.34+lean,-th],['L',tw/2+fl,0],['Z']])});
     }
-    if(gs.stake)prims.push({k:'stake',z:1.8,f:aerial(TRUNK.stake,depth,{k:ak,lift:1.0}),
+    if(showTrunk&&gs.stake)prims.push({k:'stake',z:1.8,f:aerial(TRUNK.stake,depth,{k:ak,lift:1.0}),
       d:dstr([['M',-1.5,0],['L',-1.2,-(gs.trunkH+ry*1.7)],['L',1.2,-(gs.trunkH+ry*1.7)],['L',1.5,0],['Z']])});
     /* 团簇：按冠形轮廓分层铺 —— 每一层左右各一团，再补三团把冠心填实。
-       团簇是「扁圆」的（宽 > 高），瓣只长在上半圈 —— 冠底平、冠顶起伏，像积云而不像气球 */
+       瓣更小更密（3–4 瓣）、冠顶起伏更碎：树冠要像一团叶子，不是三个大药丸 */
     const clumps=[];
-    const levels=Math.max(3,Math.round(gs.clumps/2));
+    const levels=Math.max(4,Math.round(gs.clumps/2));
     for(let i=0;i<levels;i++){
       const t=(i+0.5)/levels,hw=rx*groveProfile(gs.shape,t);
       const y=lerp(cy+ry*0.80,cy-ry*0.86,t);
-      const cr=Math.min(lerp(ry*0.52,ry*0.36,t)*R(0.92,1.14),hw*0.80+ry*0.16);
+      const cr=Math.min(lerp(ry*0.48,ry*0.33,t)*R(0.92,1.14),hw*0.80+ry*0.16);
       [-1,1].forEach(sg=>clumps.push({x:sg*hw*R(0.52,0.80),y:y+R(-0.10,0.10)*ry,r:cr*R(0.90,1.08),t}));
     }
     for(let i=0;i<3;i++){
       const t=0.18+0.27*i;
-      clumps.push({x:R(-0.20,0.20)*rx,y:lerp(cy+ry*0.78,cy-ry*0.84,t),r:ry*0.48,t});
+      clumps.push({x:R(-0.20,0.20)*rx,y:lerp(cy+ry*0.78,cy-ry*0.84,t),r:ry*0.46,t});
     }
     clumps.forEach(c=>{
-      const lobes=[{dx:0,dy:c.r*0.12,r:c.r*0.98}];           // 冠底：扁而平
-      const ln=2+(rng()<0.55?1:0);
+      const lobes=[{dx:0,dy:c.r*0.12,r:c.r*0.88}];           // 冠底：扁而平
+      const ln=4+(rng()<0.5?1:0);
       for(let k=0;k<ln;k++){
-        const la=(k+0.5)/ln*Math.PI+R(-0.25,0.25),ld=c.r*R(0.38,0.56);
-        lobes.push({dx:Math.cos(la)*ld*1.2,dy:-Math.sin(la)*ld*0.62,r:c.r*R(0.60,0.80)});
+        const la=(k+0.5)/ln*Math.PI+R(-0.20,0.20),ld=c.r*R(0.46,0.66);
+        lobes.push({dx:Math.cos(la)*ld*1.15,dy:-Math.sin(la)*ld*0.62,r:c.r*R(0.46,0.66)});
       }
       c.lobes=lobes;
     });
-    /* 稀疏时补几根枯枝，让「记得不牢」看得见 */
-    if(fullness<0.55){
+    /* 稀疏时补几根枯枝，让「记得不牢」看得见（森林档靠冠幅下限密铺，不补枯枝 —— 枯枝会从密铺的冠面里戳出来） */
+    if(fullness<0.55&&cf<=0){
       const bn=Math.round(3+(1-fullness)*5);
       for(let i=0;i<bn;i++){
         const a=lerp(-2.6,-0.55,i/(bn-1||1))+R(-0.12,0.12);
@@ -1157,25 +1209,50 @@ function generateGroveTree(p){
           d:dstr([['M',-0.9,cy+ry*0.2],['L',Math.cos(a)*L-0.5,cy+Math.sin(a)*L],['L',Math.cos(a)*L+0.5,cy+Math.sin(a)*L+0.4],['L',0.9,cy+ry*0.2],['Z']])});
       }
     }
-    /* 三层明暗 + 一块冠底暗面。光从左上来 —— 亮层统一偏左上、暗层偏右下，全林受光方向一致 */
+    /* 明暗分层。光从左上来 —— 亮层统一偏左上、暗层偏右下，全林受光方向一致。
+       近处的树（tv>0）：冠底压一块暗面 + 右下一圈**细**暗边 + 叶团纹理。
+       远排（tv=0）：不画暗面、不画暗边 —— 远景林冠是一层层扇贝边，只在左上留一道极淡的亮边；
+       以前远排也铺暗层，团簇缝里漏出来的黑绿碎片像划痕，树一多整片远景就成了噪点墙。 */
     const pass=(ox,oy,k,cf,lf)=>{
       let d='';
       clumps.forEach(c=>{
         if(cf&&!cf(c))return;
         c.lobes.forEach(lb=>{
           if(lf&&!lf(c,lb))return;
-          d+=' '+dstr(ellipse(c.x+ox*c.r+lb.dx*k,c.y+oy*c.r+lb.dy*k,lb.r*k*1.18,lb.r*k*0.80));
+          d+=' '+dstr(ellipse(c.x+ox*c.r+lb.dx*k,c.y+oy*c.r+lb.dy*k,lb.r*k*1.14,lb.r*k*0.84));
         });
       });
       return d.trim();
     };
-    /* 冠底暗面：树冠的「底」，也是它压在林下的一片阴影 —— 有了它树冠才有体积，才不像贴纸 */
-    prims.push({k:'clump',z:2.8,f:groveGreen(depth,light,0,wr),d:dstr(ellipse(0,cy+ry*0.62,rx*0.82,ry*0.38))});
-    const darkD=pass(0.14,0.16,1.05),mainD=pass(0,0,0.94),
-      liteD=pass(-0.14,-0.22,0.58,c=>c.t>=0.34,(c,lb)=>lb.dy<=c.r*0.06);
-    if(darkD)prims.push({k:'clump',z:3,f:groveGreen(depth,light,0,wr),d:darkD});
-    if(mainD)prims.push({k:'clump',z:4,f:groveGreen(depth,light,1,wr),d:mainD});
-    if(liteD)prims.push({k:'clump',z:5,f:groveGreen(depth,light,2,wr),d:liteD});
+    /* 底色只看 tv（明暗差异），不看 hl —— 远排底色永远是基础主色，不做景深 */
+    const mainC=groveGreen(light,1,tv),darkC=groveGreen(light,0,tv),liteC=groveGreen(light,2,tv);
+    if(tv>0.02){
+      /* 冠底暗面：树冠的「底」，也是它压在林下的一片阴影 —— 有了它树冠才有体积，才不像贴纸 */
+      prims.push({k:'clump',z:2.8,f:darkC,d:dstr(ellipse(0,cy+ry*0.62,rx*0.82,ry*0.38))});
+      const rimD=pass(0.07,0.09,1.03);
+      if(rimD)prims.push({k:'clump',z:3,f:mix(mainC,darkC,0.85),d:rimD});
+      /* 叶团纹理：右下的几团再压一层半暗，把「一整块绿」打散成叶团（必须压在冠体之上才看得见） */
+      const texD=pass(0.16,0.20,0.60,c=>c.t<=0.62);
+      if(texD)prims.push({k:'clump',z:4.4,f:mix(mainC,darkC,0.20),d:texD});
+    }else{
+      const rimD=pass(-0.06,-0.08,1.03);
+      if(rimD)prims.push({k:'clump',z:3,f:mix(mainC,liteC,0.22),d:rimD});
+    }
+    const mainD=pass(0,0,1.0);
+    if(mainD)prims.push({k:'clump',z:4,f:mainC,d:mainD});
+    /* 受光层：**每一排都画，强度逐排递减**（hl 由 viewGrove 按排号算：最前排 1，往后每排 ×0.70，兜底 0.14）。
+       一律画成**一片渐变罩光** —— 从左上（光来的方向）的亮层一路渐隐到右下角的主色：
+       光是「漫」在树冠上的，不是贴上去的一块亮片；越远的排，亮层越淡，但不会在哪一排突然断光。 */
+    if(hl>0.02){
+      const litD=pass(-0.08,-0.14,0.86,c=>c.t>=0.24,(c,lb)=>lb.dy<=c.r*0.12);
+      if(litD){
+        const k=0.92*hl;                                  // 亮层强度：与 hl 成正比 → 逐排递减
+        const top=mix(mainC,liteC,k);
+        prims.push({k:'clump',z:5,f:mix(mainC,liteC,k),d:litD,
+          g:{x1:-rx*0.82,y1:cy-ry*0.98,x2:rx*0.40,y2:cy+ry*0.16,
+            stops:[[0,top],[0.58,mix(top,mainC,0.55)],[1,mainC]]}});
+      }
+    }
     /* 森林档不画花果 —— 花果只属于单树档（详情 / 阶梯），森林里画成小色点只会显脏 */
     clumps.forEach(c=>{B.minX=Math.min(B.minX,c.x-c.r*1.5);B.maxX=Math.max(B.maxX,c.x+c.r*1.5);
       B.minY=Math.min(B.minY,c.y-c.r*1.2);});
@@ -1185,8 +1262,8 @@ function generateGroveTree(p){
   return{prims,scale:1,bounds:B,
     stats:{leaves:0,visible:0,prims:prims.length,colors:colors.size,ms:Date.now()-t0,fullness}};
 }
-/* 森林档的地面点缀：成片草丛 + 灌丛 + 落叶，把地面「吃掉」 */
-function groveUndergrowth(rng,w,depth,k){
+/* 森林档的地面点缀：成片草丛，把地面「吃掉」 */
+function groveUndergrowth(rng,w){
   const R=(a,b)=>a+(b-a)*rng(),out=[];
   let grass='';
   const n=Math.round(w/9);
@@ -1195,19 +1272,7 @@ function groveUndergrowth(rng,w,depth,k){
     const h=R(4,8.5),bw=R(1.3,2.4);
     grass+=' '+dstr([['M',x-bw,y],['L',x+R(-1.6,1.6),y-h],['L',x+bw,y],['Z']]);
   }
-  out.push({k:'grass',z:0.6,f:mix(groveGreen(0.12,0.8,2,0),'#2f6b33',0.45),d:grass.trim()});
-  return out;
-}
-/* 森林档的雾气：画在「远一排的脚下」，盖住远排、又被近排盖住 ——
-   这是画里分层最省力也最有效的手段：远景从雾里长出来，近景压在雾上面 */
-function groveMist(y0,y1,x0,x1,k){
-  const a=clamp(0.15*k,0,0.5),out=[];
-  const band=(t0,t1,al)=>out.push({k:'mist',z:50,f:'rgba(208,228,236,'+r2(al).toFixed(3)+')',
-    d:dstr([['M',x0,t0],['L',x1,t0],['L',x1,t1],['L',x0,t1],['Z']])});
-  const h=y1-y0;
-  band(y0,y0+h*0.34,a*0.34);          // 上缘最薄
-  band(y0+h*0.34,y0+h*0.68,a*0.66);
-  band(y0+h*0.68,y1,a);               // 贴着地面最浓
+  out.push({k:'grass',z:0.6,f:mix(groveGreen(0.8,2,1),'#2f6b33',0.45),d:grass.trim()});
   return out;
 }
 
@@ -1217,14 +1282,24 @@ function groveMist(y0,y1,x0,x1,k){
 function mergePrims(prims){
   const out=[];let cur=null;
   prims.forEach(p=>{
-    if(cur&&cur.f===p.f&&cur.z===p.z)cur.d+=' '+p.d;
-    else{cur={k:p.k,f:p.f,z:p.z,d:p.d};out.push(cur);}
+    /* 带渐变的图元不合并：渐变坐标系是树自身的局部坐标，合并后坐标就乱了 */
+    if(cur&&!p.g&&!cur.g&&cur.f===p.f&&cur.z===p.z)cur.d+=' '+p.d;
+    else{cur={k:p.k,f:p.f,z:p.z,d:p.d};if(p.g)cur.g=p.g;out.push(cur);}
   });
   return out;
+}
+let GRAD_SEQ=0;
+/* 线性渐变：g = {x1,y1,x2,y2,stops:[[offset,color],…]}，坐标是树自身的局部坐标 */
+function svgGrad(defs,g){
+  const id='wtg'+(++GRAD_SEQ);
+  const lg=svgEl('linearGradient',{id:id,gradientUnits:'userSpaceOnUse',x1:r2(g.x1),y1:r2(g.y1),x2:r2(g.x2),y2:r2(g.y2)});
+  g.stops.forEach(s=>lg.appendChild(svgEl('stop',{offset:s[0],'stop-color':s[1]})));
+  defs.appendChild(lg);return'url(#'+id+')';
 }
 function svgEl(tag,attrs){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);return e;}
 function buildSVG(model,opt){
   const svg=svgEl('svg',{width:model.w,height:model.h,viewBox:'0 0 '+model.w+' '+model.h});
+  const defs=svgEl('defs',{});svg.appendChild(defs);
   let nodes=0;
   (model.ground||[]).forEach(p=>{svg.appendChild(svgEl('path',{d:p.d,fill:p.f}));nodes++;});
   (model.mycelium||[]).forEach(m=>{
@@ -1238,7 +1313,7 @@ function buildSVG(model,opt){
     if(t.opacity<1)g.setAttribute('opacity',t.opacity);
     g.dataset.id=t.id;
     list.forEach(p=>{
-      const e=svgEl('path',{d:p.d,fill:p.f});
+      const e=svgEl('path',{d:p.d,fill:p.g?svgGrad(defs,p.g):p.f});
       if(p.leaf!==undefined){e.setAttribute('class','leaf');e.dataset.leaf=p.leaf;e.dataset.shade=p.shade;}
       else if(p.fruit!==undefined){e.setAttribute('class','fruit');e.dataset.fruit=p.fruit;e.dataset.fruitKind=p.fk;e.dataset.len=p.len;}
       else if(p.flower!==undefined){e.setAttribute('class','flower');e.dataset.flower=p.flower;}
@@ -1262,7 +1337,14 @@ function drawCanvas(cv,model,opt){
   model.trees.forEach(t=>{
     const list=opt.merge?mergePrims(t.prims):t.prims;
     ctx.save();ctx.translate(t.x,t.y);ctx.scale(t.scale,t.scale);ctx.globalAlpha=t.opacity;
-    list.forEach(p=>{ctx.fillStyle=p.f;ctx.fill(new Path2D(p.d));nodes++;});
+    list.forEach(p=>{
+      if(p.g){
+        const gr=ctx.createLinearGradient(p.g.x1,p.g.y1,p.g.x2,p.g.y2);
+        p.g.stops.forEach(s=>gr.addColorStop(s[0],s[1]));
+        ctx.fillStyle=gr;
+      }else ctx.fillStyle=p.f;
+      ctx.fill(new Path2D(p.d));nodes++;
+    });
     ctx.restore();
   });
   return nodes;
@@ -1294,7 +1376,7 @@ function wordParams(w){
   return{seed:w.w,skeleton:w.pos,leafShape:w.pos==='n'?'ellipse':w.pos==='adj'?'broad':w.pos==='v'?'lance':w.pos==='phr'?'fan':'broad',
     syllables:w.syl,phyl:w.phyl,etym:w.etym||'',root:w.root||'',affixFam:w.affixFam||'none',affix:w.affix||'',
     graft:w.graft,graftLeaf:w.graftLeaf,tone:affixTone(w.affixFam),
-    fruits:w.refs||0,picked:0,formsNoun:w.fn||0,formsVerb:w.fv||0,formsOther:w.fo||0,fruitKind:'auto'};
+    fruits:w.refs||0,picked:0,pickedIdx:[],formsNoun:w.fn||0,formsVerb:w.fv||0,formsOther:w.fo||0,fruitKind:'auto'};
 }
 /* 状态阶梯只改记忆状态：花（特殊词形）与果（引用）都是静态数据，全程不变 ——
    这正好用来检验「静态 = 身份证、动态 = 健康读数」这条界线。 */
@@ -1686,55 +1768,117 @@ function viewForest(S){
  *   林分视图 = 「每棵树都要认得出」，所以限制重叠、保证露出、冠宽 ≥46px
  *   森林视图 = 「整片林子郁郁葱葱」，所以追求重叠、允许遮挡、冠幅可以很小
  *
- * 森林档的验收指标也因此完全不同：
- *   · 林冠覆盖率（冠层占画布比例）—— 越高越葱郁，太低就露出大片地面
- *   · 层次数 —— 远 / 中 / 近三层明暗是否分明
- *   · 单棵仍可点（热区保留），但不要求肉眼看得出骨架
+ * 森林树园是一张**近似正方形的卡片**：树多了往纵向（多排）长，不往横向长。
+ *   · 卡片宽度有上限（滑块），高度由「行数 + 缩放」一起解出来，逼近目标高宽比
+ *   · 只有**最前排**画树干；后排只画树冠（冠底压在林下阴影里，看不到树干）
+ *   · **短语与组合出的专有名词（多词条目）不进森林**，站在森林前方的草原上，一棵一棵看得清；
+ *     它们**一律是低矮的灌木**（贴地、无树干、无牌），不是高树干顶一个树冠
  * ============================================================ */
-/* 林下阴影带的顶边：一条起伏的曲线，而不是一条直边 ——
-   直边会像贴在画面上的色条，起伏的边才像「林子里面」 */
-function wavyBand(x0,x1,y,H,amp,step,rng){
-  const pts=[];
-  for(let x=x0;x<=x1+step;x+=step)pts.push([x,y+(rng()-0.5)*amp]);
-  const c=[['M',pts[0][0],pts[0][1]]];
-  for(let i=1;i<pts.length-1;i++){
-    c.push(['Q',pts[i][0],pts[i][1],(pts[i][0]+pts[i+1][0])/2,(pts[i][1]+pts[i+1][1])/2]);
+const GROVE_FAR=0.55;                     // 远排相对近排的缩放
+const GROVE_BACK_GAP=0.36;                // 后排行距 = 该排冠高 × 0.36 —— 后排没有树干，行距只按冠高算，冠与冠大幅交叠
+const GROVE_FRONT_STEP=0;                 // 最前排（带树干）与后一排**同一条地平线**：后一排的树冠正好填满前排树干之间的空隙
+const GROVE_SLOT=2*GROVE_RX*0.78/2.25;    // 密排时一棵树在一排里占的槽宽（scale=1，冠宽≈槽宽×2.25 —— 冠与冠大幅交叠）
+const GROVE_H_FRONT=GROVE_UNIT_H;         // 前排树高（带树干）
+const GROVE_H_BACK=74;                    // 后排只画树冠：2 × 最大 ry，再留出瓣尖探出的余量
+const GROVE_ROWKEY=1e4;                   // 排序键：一排一个段，段内再按 y —— 排与排之间绝不互相穿插
+const GROVE_S_MAX=2.0,GROVE_S_MIN=0.26;   // 缩放上下限：再大就不像林子，再小就认不出树
+const GROVE_MEADOW='#79a54d',GROVE_MEADOW_HI='#93bb5e';
+const isPhraseWord=w=>w.pos==='phr'||w.pos==='pn';   // 多词条目 = 短语 + 组合出的专有名词（草原上都是低矮灌木）
+function groveRowScale(s,r,R){return s*(R>1?lerp(GROVE_FAR,1,r/(R-1)):1);}
+function groveRowH(r,R,s){return (r===R-1?GROVE_H_FRONT:GROVE_H_BACK)*groveRowScale(s,r,R);}
+/* 草原：短语与组合出的专有名词（多词条目）站在森林前方，一律是低矮的灌木。
+   少 → 一排；多 → 自动分几小排（错落站位），草原相应变开阔，
+   否则几十棵灌木会挤成一条绿篱。返回草地高度与站位参数。 */
+function groveMeadowPlan(s,nPhrase,W){
+  if(!nPhrase)return{sc:s*0.72,perRow:1,sub:1,rowGap:0,gapAbove:0,h:Math.max(14,6+5*s)};
+  const sc=s*0.72*clamp(1-nPhrase*0.006,0.74,1);          // 短语比森林前排小一号：草原是配角，森林才是主角
+  const perRow=Math.max(1,Math.floor(W/(2*GROVE_RX*sc*0.85*0.85)));
+  const sub=clamp(Math.ceil(nPhrase/perRow),1,3);
+  const rowGap=GROVE_H_FRONT*sc*0.36;
+  const gapAbove=0.22*GROVE_H_FRONT*sc;                    // 森林边缘留一条草带，短语才像是「站在草原上」
+  return{sc,perRow,sub,rowGap,gapAbove,h:16+gapAbove+sub*rowGap+(sub>1?5:0)};
+}
+function groveMeadowH(s,nPhrase,W){return groveMeadowPlan(s,nPhrase,W).h;}
+/* 给定行数、缩放与排间距：各排落位线、天空带、草原高度。
+   后排没有树干，行距**只按冠高算**（冠与冠大幅交叠，密铺成一片）；
+   最前排要露出树干，所以它与后一排几乎贴在一起 —— 后一排的树冠正好填满前排树干之间的空隙。 */
+function groveRows(R,s,nPhrase,gap,W){
+  const g=gap==null?GROVE_BACK_GAP:gap;
+  const sky=Math.round(clamp(groveRowH(0,R,s)*0.26,6,20));
+  const yOf=[];let yy=sky+groveRowH(0,R,s)*0.96;yOf.push(yy);
+  for(let r=1;r<R;r++){
+    yy+=groveRowH(r,R,s)*(r===R-1?GROVE_FRONT_STEP:g);
+    yOf.push(yy);
   }
-  const L=pts[pts.length-1];
-  c.push(['L',L[0],L[1]],['L',x1+2,H],['L',x0-2,H],['Z']);
-  return dstr(c);
+  return{sky,yOf,gap:g,meadow:groveMeadowH(s,nPhrase,W)};
+}
+/* 卡片布局求解：
+   密排时「树数 = Σ 每排容量」，容量 ∝ 宽 / 缩放。行数越多 → 每排树越少 → 密排所需的缩放越大、卡片越高。
+   于是对每个行数 R：
+     sNeed = 宽度上限 × K_R / (槽宽 × N)   —— 密排恰好装下 N 棵所需的缩放
+     s     = clamp(sNeed, S_MIN, S_MAX)
+     Weff  = min(宽度上限, 槽宽 × N × s / K_R)  —— 树少时卡片跟着收窄，密排不破
+   **高度只由行数决定**：排间距只在很窄的区间（0.32–0.44）里微调，
+   不允许靠「把行距压扁 / 让草原吃掉差额」来凑比例 —— 那样森林会变矮、草原会占掉半张卡。
+   最后挑「装得下 + 最接近目标比例 + 尽量用满可用宽度」的 R。
+   树多了 → 行数增加、树变小，**卡片不会变宽**。 */
+function groveLayout(nForest,nPhrase,Wmax,aspect){
+  const N=Math.max(1,nForest);
+  let best=null;
+  for(let R=2;R<=30;R++){
+    let K=0;for(let r=0;r<R;r++)K+=1/(R>1?lerp(GROVE_FAR,1,r/(R-1)):1);
+    const sNeed=Wmax*K/(GROVE_SLOT*N);
+    const s=clamp(sNeed,GROVE_S_MIN,GROVE_S_MAX);
+    const Weff=clamp(GROVE_SLOT*N*s/K,Math.min(Wmax,320),Wmax);
+    const fit=sNeed>=GROVE_S_MIN-1e-9;              // 这一排数装不装得下
+    /* 排间距只在窄区间里微调：高度主要由行数决定，行距不许被压扁去凑比例 */
+    let rows=groveRows(R,s,nPhrase,GROVE_BACK_GAP,Weff);
+    if(Math.abs((rows.yOf[R-1]+rows.meadow)/Weff-aspect)>0.01){
+      let lo=0.32,hi=0.44;
+      for(let i=0;i<18;i++){
+        const mid=(lo+hi)/2,rr=groveRows(R,s,nPhrase,mid,Weff);
+        if((rr.yOf[R-1]+rr.meadow)/Weff<aspect)lo=mid;else hi=mid;
+      }
+      rows=groveRows(R,s,nPhrase,(lo+hi)/2,Weff);
+    }
+    const H=rows.yOf[R-1]+rows.meadow;
+    const d=Math.abs(H/Weff-aspect)*10+Math.max(0,(Wmax-Weff)/Wmax)*0.5+(fit?0:100);
+    if(!best||d<best.d)best={R,s,K,Weff,H,yOf:rows.yOf,sky:rows.sky,gap:rows.gap,d,fit,sNeed};
+  }
+  return best;
 }
 function viewGrove(S){
-  const W=+S.forestW||720,N=+S.forestN,u=W/720;
+  const Wmax=Math.round(+S.forestW||520);
+  const aspect=clamp(S.forestK==null?1:+S.forestK,0.6,1.6);
+  const N=Math.max(1,Math.round(+S.forestN||20));
   const trees=[],labels=[],hot=[],ground=[],myc=[];
   const words=[];for(let i=0;i<N;i++)words.push(WORDS[i%WORDS.length]);
   /* 按字母 A→Z 排序（与林分视图一致），层内从左到右就是字母顺序 */
   words.sort((a,b)=>a.w.toLowerCase()<b.w.toLowerCase()?-1:a.w.toLowerCase()>b.w.toLowerCase()?1:0);
-  const ak=S.aerial?clamp(S.aerialK==null?1:+S.aerialK,0,2):0;
-  const dk=d=>S.aerial?clamp(d*Math.min(ak,1.6),0,1):0;        // 景深 → 色带位置
-  /* 层：每一层是一排连绵的树冠。树少用少层把树聚拢，树多才加层 */
-  const layers=clamp(Math.round(Math.sqrt(N/2.2)),3,7);
-  const perLayer=Math.ceil(N/layers);
-  /* 近层冠宽 = 槽宽 × 1.75（森林档追求重叠）；远层收到 0.55 —— 远小近大才有纵深 */
-  const scaleNear=clamp((W/perLayer)*1.75/(GROVE_RX*2),0.30,3.0);
-  const scaleFar=scaleNear*0.55;
-  const scOf=r=>lerp(scaleFar,scaleNear,layers>1?r/(layers-1):1);
-  const hOf=r=>GROVE_UNIT_H*scOf(r);
-  /* 天空只留最上面一条缝：树冠要「遮天蔽日」 */
-  const sky=Math.round(clamp(hOf(0)*0.26,6,20));
-  const yOf=[];let yy=Math.round(sky+hOf(0)*0.96);
-  yOf.push(yy);
-  for(let r=1;r<layers;r++){yy+=Math.round(hOf(r)*0.62);yOf.push(yy);}
-  const H=Math.round(yOf[layers-1]+Math.max(24,30*u)+8);
-  const yFar=yOf[0],yNear=yOf[layers-1];
-  /* 景深按「实际落位 y」连续取值（不按层号）—— 层内错落也能读出前后 */
-  const depthOf=y=>clamp((yNear-y)/Math.max(1,yNear-yFar),0,1);   // 0 = 最近，1 = 最远
-  /* 天空 + 远景林带：最远处不画单棵树，画两条连绵的淡色林冠剪影 ——
+  /* 森林档不做景深：远近只靠「后排不画树干 + 树更小 + 受光逐排递减」表达。
+     面板上的空气透视 / 透视强度 / 林间雾气只对林分视图生效。 */
+  const ak=0;
+  const dk=()=>0;
+  /* 短语不进森林：它们站在森林前方的草原上 */
+  const phrases=words.filter(isPhraseWord),forestWords=words.filter(w=>!isPhraseWord(w));
+  const L=groveLayout(forestWords.length,phrases.length,Wmax,aspect);
+  const R=L.R,s=L.s,yOf=L.yOf,sky=L.sky,W=Math.round(L.Weff),H=Math.round(L.H);
+  const u=W/720;
+  const scOf=r=>groveRowScale(s,r,R),hOf=r=>groveRowH(r,R,s);
+  const yNear=yOf[R-1];
+  const meadowH=Math.max(8,H-yNear);
+  /* 受光**逐排递减**：最前排满亮（1），每往后退一排向 GROVE_HL_FLOOR 指数衰减（×GROVE_HL_DECAY）——
+     每一排都有光，越远越淡，不会在某一排突然断光。受光层一律是渐变罩光（见 generateGroveTree）。
+     明暗差异 tv 只给近处两排：远排底色一律基础主色、也不画暗层（远排铺暗层会漏出黑绿碎片）。 */
+  const hlOfRow=r=>GROVE_HL_FLOOR+(1-GROVE_HL_FLOOR)*Math.pow(GROVE_HL_DECAY,R-1-r);
+  const tvOfRow=r=>r===R-1?1:(r===R-2?0.5:0);
+  /* 天空 + 远景林带：最远处不画单棵树，画两条连绵的林冠剪影 ——
      画森林的人都是这么做的：远景 = 一条起伏的色带，近景才交代树形。
-     它们的冠顶要顶进天空带里，只在瓣与瓣之间漏下几块天 */
+     它们的冠顶要顶进天空带里，只在瓣与瓣之间漏下几块天。
+     不做景深，所以这两条剪影用的是和森林同一族绿（只按暗 / 主分层，不变淡变冷）。 */
   ground.push({f:GROVE_SKY,d:dstr([['M',0,0],['L',W,0],['L',W,H],['L',0,H],['Z']])});
   const backTops=[];
-  [[1.0,'#dcebe4',0.0],[0.86,null,0.42]].forEach(([kd,pale,ky],bi)=>{
+  [[GROVE_RAMP.s1,0.0],[GROVE_RAMP.s1,0.42]].forEach(([col,ky],bi)=>{
     const br=mulberry32(hashStr('grove-back'+bi+W));
     const n=Math.max(6,Math.round(W/(52*u*(bi?1.4:1))));
     const sw=W/n;
@@ -1750,68 +1894,96 @@ function viewGrove(S){
     }
     const ry0=lineTop+span*0.5+sw*0.3;
     d+=' '+dstr([['M',-2,ry0],['L',W+2,ry0],['L',W+2,H],['L',-2,H],['Z']]);
-    const c=rampColor(GROVE_RAMP.s1,kd);
-    ground.push({f:pale?mix(c,pale,0.40):c,d:d.trim()});
+    ground.push({f:col,d:d.trim()});
   });
+  /* 每排的树数：按该排能装下的容量分配（后排树小、装得多），合计恰好等于森林树数 */
+  const caps=[];for(let r=0;r<R;r++)caps.push(Math.max(1,W/(GROVE_SLOT*scOf(r))));
+  const capTot=caps.reduce((a,b)=>a+b,0);
+  const nRow=caps.map(c=>Math.max(1,Math.floor(c*forestWords.length/capTot)));
+  let sum=nRow.reduce((a,b)=>a+b,0);
+  while(sum<forestWords.length){
+    let bi=-1,bm=0;nRow.forEach((v,r)=>{if(caps[r]-v>bm){bm=caps[r]-v;bi=r;}});
+    if(bi<0)break;nRow[bi]++;sum++;
+  }
+  while(sum>forestWords.length){
+    let bi=-1,bm=1;nRow.forEach((v,r)=>{if(v>bm){bm=v;bi=r;}});
+    if(bi<0)break;nRow[bi]--;sum--;
+  }
   const rng=mulberry32(hashStr('grove'+N+W));
   const lrng=mulberry32(hashStr('grove-light'+N+W));
   const slots=[];let idx=0;
-  for(let r=0;r<layers;r++){
-    const list=words.filter((w,i)=>i%layers===r);
-    const sw=W/Math.max(1,list.length),sc=scOf(r),jit=Math.max(3,hOf(r)*0.12);
-    list.forEach((w,j)=>{
+  for(let r=0;r<R;r++){
+    const cnt=nRow[r];if(cnt<=0)continue;
+    const sw=W/cnt,sc=scOf(r),jit=Math.max(2,hOf(r)*0.07);
+    for(let j=0;j<cnt;j++){
+      const w=forestWords[idx];if(!w)break;
       const x=clamp((j+0.5)*sw+(r%2?sw*0.36:0)+(rng()-0.5)*sw*0.44,2,W-2);
       const y=yOf[r]+(rng()-0.5)*jit;
-      slots.push({w,x,y,dp:depthOf(y),d:DYN[idx%DYN.length],r,idx,sc:sc*(0.90+rng()*0.22)});
+      slots.push({w,x,y,hl:hlOfRow(r),tv:tvOfRow(r),d:DYN[idx%DYN.length],r,idx,sc:sc*(0.90+rng()*0.22),
+        trunk:r===R-1});                 // 只有最前排画树干
       idx++;
-    });
-  }
-  /* 光照：光从左上来 —— 左侧整体亮一些，再叠几道横向「光斑」和单棵的随机差异。
-     只有远近没有光照，森林会是一片均匀的绿；有深有浅才像画出来的林子 */
-  slots.forEach(s=>{
-    const patch=Math.sin(s.x/W*TAU*1.7+s.r*1.3)*0.14;
-    s.light=clamp(0.52+(0.5-s.x/W)*0.26+patch+(lrng()-0.5)*0.40,0,1);
-  });
-  slots.forEach(s=>{
-    const p=Object.assign(wordParams(s.w),{growth:s.d.g,leafAmount:s.d.la,wither:s.d.w,
-      depth:dk(s.dp),aerialK:ak,light:s.light});
-    const t=generateGroveTree(p);
-    const mid=t.prims.find(q=>q.k==='clump'&&q.z===4);
-    trees.push(Object.assign(t,{kind:'tree',x:r2(s.x),y:r2(s.y),scale:r2(s.sc),opacity:1,id:'g'+s.idx,row:s.r,depth:r2(s.dp),
-      toneMid:mid?mid.f:null,
-      info:{word:s.w.w,stage:stageName(p),fam:s.w.fam,pos:s.w.pos,etym:s.w.etym,
-        leaves:'冠幅 '+Math.round(t.stats.fullness*100)+'%'}}));
-  });
-  /* 林下阴影 + 雾：每排树冠脚下压一片黑绿（看不到林子里面），远排从雾里长出来。
-     两者都按 sortY 参与排序，夹在「远一排」和「近一排」之间 */
-  for(let r=1;r<layers;r++){
-    const step=yOf[r]-yOf[r-1],d=dk(depthOf(yOf[r-1]));
-    const bandTop=Math.round(yOf[r-1]-hOf(r-1)*0.10);
-    trees.push({kind:'band',prims:[{k:'band',z:0,f:groveInner(d),
-      d:wavyBand(-2,W+2,bandTop,H,Math.max(4,hOf(r-1)*0.26),Math.max(16,W/20),mulberry32(hashStr('grove-band'+r+W)))}],
-      x:0,y:0,scale:1,opacity:1,id:'band'+r,row:-1,sortY:r2(yOf[r-1]+step*0.45),
-      bounds:{minX:0,maxX:0,minY:0,maxY:0},
-      stats:{leaves:0,visible:0,prims:1,colors:1,ms:0,fullness:0},info:{word:'',stage:'',fam:'',pos:''}});
-    if(S.mist!==false&&ak>0){
-      const prims=groveMist(bandTop-Math.round(hOf(r-1)*0.55),bandTop+1,-4,W+4,ak);
-      trees.push({kind:'mist',prims,x:0,y:0,scale:1,opacity:1,id:'mist'+r,row:-1,sortY:r2(yOf[r-1]+step*0.16),
-        bounds:{minX:0,maxX:0,minY:0,maxY:0},
-        stats:{leaves:0,visible:0,prims:prims.length,colors:prims.length,ms:0,fullness:0},info:{word:'',stage:'',fam:'',pos:''}});
     }
   }
-  /* 关键：按 y 全局排序后绘制 —— 遮挡关系才正确（远景被近景盖住） */
-  const sortKey=t=>t.sortY==null?t.y:t.sortY;
-  trees.sort((a,b)=>sortKey(a)-sortKey(b)||a.x-b.x);
-  /* 林地：只在最近一排脚下露出一条窄窄的地面（统一颜色），压在树冠的阴影里 */
-  const fy=Math.round(yNear-3),floorPrims=[];
-  floorPrims.push({k:'soil',z:0.2,f:mix(GROUND.top,groveInner(0),0.40),
-    d:dstr([['M',-2,fy],['L',W+2,fy],['L',W+2,H],['L',-2,H],['Z']])});
-  const under=groveUndergrowth(mulberry32(hashStr('grove-under'+W)),W,0,ak);
-  under.forEach(q=>{q.d=q.d.replace(/([ML])([\d.-]+),([\d.-]+)/g,(m,c,x,y)=>c+(+x)+','+(+y+fy+2));});
-  trees.push({kind:'floor',prims:floorPrims.concat(under),x:0,y:0,scale:1,opacity:1,id:'floor',row:-1,sortY:1e6,
+  /* 光照：光从左上来 —— 左侧整体亮一些，再叠几道横向「光斑」和单棵的随机差异。
+     只有远近没有光照，森林会是一片均匀的绿；有深有浅才像画出来的林子。
+     远排 tv=0，这份差异在远排不生效（远排底色一律基础主色）。 */
+  slots.forEach(q=>{
+    const patch=Math.sin(q.x/W*TAU*1.7+q.r*1.3)*0.14;
+    q.light=clamp(0.52+(0.5-q.x/W)*0.26+patch+(lrng()-0.5)*0.58,0,1);
+  });
+  slots.forEach(q=>{
+    const p=Object.assign(wordParams(q.w),{growth:q.d.g,leafAmount:q.d.la,wither:q.d.w,
+      light:q.light,hl:q.hl,tv:q.tv,trunk:q.trunk,crownFloor:0.88});
+    const t=generateGroveTree(p);
+    const mid=t.prims.find(x=>x.k==='clump'&&x.z===4);
+    trees.push(Object.assign(t,{kind:'tree',zone:'forest',x:r2(q.x),y:r2(q.y),scale:r2(q.sc),opacity:1,id:'g'+q.idx,row:q.r,
+      hl:r2(q.hl),tv:r2(q.tv),
+      sortY:r2(q.r*GROVE_ROWKEY+q.y),      // 排与排之间绝不穿插：一排一个段，段内再按 y
+      toneMid:mid?mid.f:null,
+      info:{word:q.w.w,stage:stageName(p),fam:q.w.fam,pos:q.w.pos,etym:q.w.etym,
+        leaves:'冠幅 '+Math.round(t.stats.fullness*100)+'%'}}));
+  });
+  /* 雾：森林档不做景深，雾也一并去掉（雾是「远排变淡」的一种，和景深是一回事）。
+     郁郁葱葱全靠树冠密铺出来。 */
+  /* 草原：森林前方的开阔地，短语（多词条目）一棵一棵站在这里 */
+  const fy=Math.round(yNear-3);
+  const floorPrims=[];
+  floorPrims.push({k:'soil',z:0.2,f:GROVE_MEADOW,d:dstr([['M',-2,fy],['L',W+2,fy],['L',W+2,H],['L',-2,H],['Z']])});
+  const hiH=Math.max(4,meadowH*0.16);
+  floorPrims.push({k:'soil',z:0.25,f:GROVE_MEADOW_HI,d:dstr([['M',-2,fy],['L',W+2,fy],['L',W+2,fy+hiH],['L',-2,fy+hiH],['Z']])});
+  const under=groveUndergrowth(mulberry32(hashStr('grove-under'+W)),W);
+  under.forEach(q=>{q.d=q.d.replace(/([ML])([\d.-]+),([\d.-]+)/g,(m,c,x,y)=>c+(+x)+','+(+y+fy+3));});
+  trees.push({kind:'floor',prims:floorPrims.concat(under),x:0,y:0,scale:1,opacity:1,id:'floor',row:-1,sortY:-1,
     bounds:{minX:0,maxX:0,minY:0,maxY:0},
     stats:{leaves:0,visible:0,prims:floorPrims.length+under.length,colors:floorPrims.length+1,ms:0,fullness:0},
     info:{word:'',stage:'',fam:'',pos:''}});
+  const ph=[];
+  const MP=groveMeadowPlan(s,phrases.length,W);
+  phrases.forEach((w,j)=>{
+    const row=Math.floor(j/MP.perRow),col=j%MP.perRow;
+    const inRow=Math.min(MP.perRow,phrases.length-row*MP.perRow);
+    const sw=W/Math.max(1,inRow);
+    const x=clamp((col+0.5)*sw+(row%2?sw*0.30:0)+(rng()-0.5)*sw*0.26,6,W-6);
+    const y=fy+meadowH-6-(MP.sub-1-row)*MP.rowGap+(rng()-0.5)*MP.rowGap*0.14;
+    ph.push({w,x,y,sc:MP.sc*(0.92+rng()*0.16),idx:j});
+  });
+  ph.sort((a,b)=>a.y-b.y);
+  ph.forEach(q=>{
+    const d=DYN[q.idx%DYN.length];
+    const p=Object.assign(wordParams(q.w),{growth:Math.max(0.75,d.g),leafAmount:Math.max(0.70,d.la),wither:d.w,
+      light:0.62,hl:1,trunk:true});
+    const t=generateGroveTree(p);
+    const gs=GROVE_SK[q.w.pos]||GROVE_SK.n;
+    t.prims.unshift({k:'shadow',z:1,f:'rgba(24,58,34,0.24)',d:dstr(ellipse(0,1.6,gs.rx*0.88,3.4))});
+    const mid=t.prims.find(x=>x.k==='clump'&&x.z===4);
+    trees.push(Object.assign(t,{kind:'tree',zone:'meadow',x:r2(q.x),y:r2(q.y),scale:r2(q.sc),opacity:1,id:'p'+q.idx,row:R,hl:1,
+      sortY:1e6+q.y,toneMid:mid?mid.f:null,
+      info:{word:q.w.w,stage:stageName(p),fam:q.w.fam,pos:q.w.pos,etym:q.w.etym,
+        leaves:'冠幅 '+Math.round(t.stats.fullness*100)+'%'}}));
+  });
+  /* 关键：按 y 全局排序后绘制 —— 遮挡关系才正确（远景被近景盖住） */
+  const sortKey=t=>t.sortY==null?t.y:t.sortY;
+  trees.sort((a,b)=>sortKey(a)-sortKey(b)||a.x-b.x);
   /* 热区：森林档仍要可点（按 y 排序后，近处的热区在上层） */
   trees.forEach(t=>{
     if(t.kind!=='tree')return;
@@ -1819,30 +1991,32 @@ function viewGrove(S){
     hot.push({id:t.id,x:t.x+b.minX*t.scale,y:t.y+b.minY*t.scale,
       w:(b.maxX-b.minX)*t.scale,h:(b.maxY-b.minY)*t.scale});
   });
-  /* 标签：森林档不标词（太密），只标最近一排里放得下的 */
-  const nearRow=trees.filter(t=>t.kind==='tree'&&t.row===layers-1).sort((a,b)=>a.x-b.x);
-  let lastX=-1e9;
-  nearRow.forEach(t=>{
-    const txt=t.info.word.length>13?t.info.word.slice(0,12)+'…':t.info.word;
-    const half=txt.length*3.4+4;
-    if(t.x-lastX<half*2+8)return;
-    lastX=t.x;
-    labels.push({x:clamp(t.x,half+2,W-half-2),y:t.y+12,text:txt,sub:''});
-  });
+  /* 标签：森林视图一个词都不标 —— 树太密，标了也读不出来。
+     指到哪棵树，哪棵树高亮并浮出它的单词（见 render 的交互层）；点树跳到那棵单词树。 */
   const model={w:W,h:H,trees,labels,hotspots:hot,ground,mycelium:myc,
-    grove:{layers,perLayer,scaleNear:r2(scaleNear),scaleFar:r2(scaleFar),sky,yOf,backTops,aerialK:r2(ak),mist:S.mist!==false}};
+    grove:{layers:R,rows:R,scaleNear:r2(s),scaleFar:r2(s*GROVE_FAR),sky,yOf,yNear:r2(yNear),backTops,
+      gap:r2(L.gap),
+      meadowH:r2(meadowH),forest:forestWords.length,phrases:phrases.length,fit:L.fit,sNeed:r2(L.sNeed),wmax:Wmax,aspect:r2(H/W)}};
   model.metrics=groveMetrics(model);
   return model;
 }
-/* 森林档的验收指标：与林分档完全不同 —— 不查重叠上限，查「够不够遮天蔽日」「远近的绿是否真的不一样」 */
+/* 森林档的验收指标：不查重叠上限，查「够不够遮天蔽日」「后排有没有高亮」「有没有灰绿树冠」
+   覆盖 / 天空封顶率只看森林里的树（草原上的短语树不参与，它们本来就在森林之外） */
 function groveMetrics(model){
   const W=model.w,H=model.h,info=model.grove;
   const real=model.trees.filter(t=>t.kind==='tree');
-  const bs=real.map(t=>{const b=t.bounds;return{x0:t.x+b.minX*t.scale,x1:t.x+b.maxX*t.scale,
-    y0:t.y+b.minY*t.scale,y1:t.y+b.maxY*t.scale};});
-  /* 林冠覆盖：所有树冠包围盒面积 / 画布面积（重复部分会高估，但可作相对指标） */
-  const crownArea=bs.reduce((a,b)=>a+Math.max(0,Math.min(b.x1,W)-Math.max(b.x0,0))*Math.max(0,Math.min(b.y1,H)-Math.max(b.y0,0)),0);
-  const cover=crownArea/(W*H);
+  const forest=real.filter(t=>t.zone!=='meadow');
+  const box=t=>{const b=t.bounds;return{x0:t.x+b.minX*t.scale,x1:t.x+b.maxX*t.scale,
+    y0:t.y+b.minY*t.scale,y1:t.y+b.maxY*t.scale};};
+  const bs=forest.map(box),all=real.map(box);
+  const yFront=info.yNear;
+  /* 林冠覆盖：森林区里被树冠盖住的比例 —— 按网格采样，重复重叠只算一次 */
+  const step=6;let covCells=0,totCells=0;
+  for(let y=2;y<yFront;y+=step)for(let x=2;x<W;x+=step){
+    totCells++;
+    if(bs.some(b=>b.x0<=x&&b.x1>=x&&b.y0<=y&&b.y1>=y))covCells++;
+  }
+  const cover=totCells?covCells/totCells:0;
   /* 树冠之间的重叠程度：越高越像连绵林冠 */
   let pairs=0,ovSum=0;
   for(let i=0;i<bs.length;i++)for(let j=i+1;j<bs.length;j++){
@@ -1862,34 +2036,58 @@ function groveMetrics(model){
     if(bs.some(b=>b.y0<info.sky&&b.x0<=x&&b.x1>=x)||back.some(b=>b.top<info.sky&&b.x0<=x&&b.x1>=x))cov+=4;
   }
   const canopyTop=clamp(cov/W,0,1);
-  /* 遮挡顺序：绘制顺序必须按 y 递增（阴影带 / 雾按 sortY 参与排序，不参与这条断言） */
-  const sorted=real.every((t,i)=>i===0||real[i-1].y<=t.y+0.01);
-  const out=bs.filter(b=>b.x1<0||b.x0>W||b.y1<0).length;
+  /* 遮挡顺序：森林里的树按「排号 → y」递增绘制（排与排绝不穿插）；草原上的短语树整体压在森林之后 */
+  const forestSeq=forest.every((t,i)=>i===0||forest[i-1].row<t.row||(forest[i-1].row===t.row&&forest[i-1].y<=t.y+0.01));
+  const lastForest=real.reduce((a,t,i)=>t.zone!=='meadow'?i:a,-1);
+  const firstMeadow=real.findIndex(t=>t.zone==='meadow');
+  const sorted=forestSeq&&(firstMeadow<0||firstMeadow>lastForest);
+  /* 密铺：林下阴影带已全部去掉（郁郁葱葱只靠树冠交叠），所以要查「冠与冠之间漏不漏底」 */
+  const bands=model.trees.filter(t=>t.kind==='band').length;
+  const out=all.filter(b=>b.x1<0||b.x0>W||b.y1<0).length;
   /* 顶边裁切：远排树冠探出地平线之上，必须完整留在画布内 —— 被削平的远排等于纵深消失 */
-  const cut=bs.filter(b=>b.y0<-1).length;
+  const cut=all.filter(b=>b.y0<-1).length;
   /* 葱郁度：覆盖率 × 重叠度 综合。≥0.5 算郁郁葱葱 */
   const lush=clamp(cover*0.55+avgOv*0.9,0,1);
-  /* 远近色差：取近 1/4 与远 1/4 的树冠主色比较 ——
-     画里「远」= 更亮 + 更灰 + 更冷（色相向蓝绿转）。三者缺一，就说明透视没生效 */
-  const withTone=real.filter(t=>t.toneMid&&t.depth!=null);
-  const nearL=withTone.filter(t=>t.depth<=0.25),farL=withTone.filter(t=>t.depth>=0.75);
-  const avg=(arr,f)=>arr.length?arr.reduce((a,t)=>a+f(t.toneMid),0)/arr.length:null;
-  const nearLum=avg(nearL,lumOf),farLum=avg(farL,lumOf),nearSat=avg(nearL,satOf),farSat=avg(farL,satOf);
+  /* 不做景深：所有排用同一族绿。远排（tv=0）主色必须就是基础主色 —— 变了就说明景深又漏回来了 */
+  const withTone=forest.filter(t=>t.toneMid);
+  const nearL=withTone.filter(t=>t.tv>=0.99),farL=withTone.filter(t=>t.tv<=0.01);
+  const baseLum=lumOf(GROVE_RAMP.s1),baseSat=satOf(GROVE_RAMP.s1);
   const coolOf=c=>{const a=hex2rgb(c);return a[2]-a[0];};        // 蓝减红：越大越冷
-  const nearCool=avg(nearL,coolOf),farCool=avg(farL,coolOf);
-  const dLum=nearLum==null?0:farLum-nearLum;            // 应 > 0：远景更亮
-  const dSat=nearSat==null?0:farSat-nearSat;            // 应 < 0：远景更灰
-  const dCool=nearCool==null?0:farCool-nearCool;        // 应 > 0：远景更冷
-  const depthOk=nearLum!=null&&farLum!=null&&dLum>=6&&dSat<=-0.02&&dCool>=4;
-  /* 光影：同一景深里也必须有深有浅 —— 只有远近没有光照，森林会是一片均匀的绿。
+  const baseCool=coolOf(GROVE_RAMP.s1);
+  const farFlat=farL.length>0&&farL.every(t=>t.toneMid===GROVE_RAMP.s1);
+  const dLum=farL.length?farL.reduce((a,t)=>a+lumOf(t.toneMid),0)/farL.length-baseLum:0;
+  const dSat=farL.length?farL.reduce((a,t)=>a+satOf(t.toneMid),0)/farL.length-baseSat:0;
+  const dCool=farL.length?farL.reduce((a,t)=>a+coolOf(t.toneMid),0)/farL.length-baseCool:0;
+  const depthOk=farFlat&&Math.abs(dLum)<0.5&&Math.abs(dSat)<0.005&&Math.abs(dCool)<0.5;
+  /* 受光逐排递减：按排取 hl（最前排 → 最后排），必须严格递减；每一层受光都必须是渐变（g），不许平涂亮斑；
+     远排（tv=0）的受光必须很淡 —— 远排也受光，但只是罩一层微光 */
+  const rowHl=[];for(let r=info.rows-1;r>=0;r--){const ts=forest.filter(t=>t.row===r);if(ts.length)rowHl.push(ts[0].hl);}
+  const litMono=rowHl.every((v,i)=>i===0||v<rowHl[i-1]);
+  const lit=forest.filter(t=>t.prims.some(q=>q.k==='clump'&&q.z===5));
+  const litGrad=lit.filter(t=>t.prims.some(q=>q.k==='clump'&&q.z===5&&q.g)).length;
+  const litAll=lit.length===forest.length;                       // 每一排都受光（没有哪一排断光）
+  const farHl=farL.length?Math.max.apply(null,farL.map(t=>t.hl)):0;
+  const farLitOk=farL.length===0||farHl<=0.5;
+  /* 灰绿树冠：森林档不画枯萎，树冠里出现「红 > 蓝 + 饱和度低」的颜色就是脏斑（只看 clump） */
+  const isOlive=c=>{if(typeof c!=='string'||c[0]!=='#'||c.length!==7)return false;
+    const a=hex2rgb(c);return a[0]>a[2]+10&&satOf(c)<0.50;};
+  const olive=real.filter(t=>t.prims.some(q=>q.k==='clump'&&isOlive(q.f))).length;
+  /* 光影：近处的树必须有深有浅 —— 近排全是同一个绿，森林会是一片均匀的色块。
      树太少（近景不足 4 棵）时样本不够，不判这条 */
   const nearLums=nearL.map(t=>lumOf(t.toneMid));
   const spread=nearLums.length?Math.max.apply(null,nearLums)-Math.min.apply(null,nearLums):0;
   const lightOk=nearL.length<4||spread>=14;
-  return{cover,avgOv,pairs,avgCrown,canopyTop,sorted,out,cut,lush,
-    nearLum,farLum,nearSat,farSat,nearCool,farCool,dLum,dSat,dCool,depthOk,spread,lightOk,
-    layers:info.layers,scale:info.scaleNear,
-    lushOk:lush>=0.5&&avgCrown>=22&&depthOk&&cut===0&&lightOk&&canopyTop>=0.6};
+  /* 卡片形状：近似正方形（高宽比落在 0.7–1.3 之内） */
+  const aspect=H/W,cardOk=aspect>=0.7&&aspect<=1.3;
+  /* 只有最前排画树干：后排的树不该带 trunk 图元 */
+  const backTrunks=forest.filter(t=>t.row!==info.rows-1&&t.prims.some(q=>q.k==='trunk'||q.k==='stake')).length;
+  return{cover,avgOv,pairs,avgCrown,canopyTop,sorted,out,cut,lush,bands,
+    farFlat,dLum,dSat,dCool,depthOk,spread,lightOk,olive,
+    rowHl,litMono,lit:lit.length,litGrad,litAll,farHl,farLitOk,
+    layers:info.layers,rows:info.rows,scale:info.scaleNear,phrases:info.phrases,forest:info.forest,
+    meadowH:info.meadowH,fit:info.fit,aspect,cardOk,backTrunks,gap:info.gap,
+    lushOk:lush>=0.5&&avgCrown>=22&&depthOk&&cut===0&&lightOk&&canopyTop>=0.6&&olive===0&&
+      litMono&&litAll&&litGrad===lit.length&&farLitOk};
 }
 function viewAssets(){
   const trees=[],labels=[],W=960,H=868;
@@ -1995,18 +2193,23 @@ function viewStore(S){
     const pr=[];
     fruitPrims(it.kind,x,y,14,0,fruitCol(it.kind),true,x,y-20).forEach(q=>pr.push({k:'fruit',z:10,f:q.f,d:q.d}));
     put(pr,0,0,1,'st'+i);
-    labels.push({x:x,y:y+24,text:it.word,sub:'《'+it.title+'》'});
+    labels.push({x:x,y:y+24,text:it.word,sub:'《'+it.title+'》· 第 '+(it.idx+1)+' 次引用'});
   });
   if(!items.length)labels.push({x:W/2,y:150,text:'仓库还是空的',sub:'到「单树详情」里点一颗果就能摘下来'});
   return{w:W,h:H,trees,labels,hotspots:[],single:true};
 }
-/* 摘果：永远摘最早结的那颗（第 picked 号），树上不再渲染它 */
-function pickFruit(){
+/* 摘果：点哪颗摘哪颗（idx = 果序号 = 第 idx+1 次引用）。
+   不传 idx 时（面板上的「摘果」按钮）摘最早结的、还没摘的那颗。
+   摘走的果不再渲染，只在「仓库」里看得到；其余的果留在原位，不跳位。 */
+function pickFruit(idx){
   const S=state,refs=Math.max(0,Math.round(+S.fruits||0));
-  if(S.picked>=refs)return;
-  const idx=S.picked;
-  S.picked=idx+1;
-  ledger.fruits.push({word:S.seed,idx,kind:fruitKindOf(S),title:refTitle(S.seed,idx)});
+  if(!Array.isArray(S.pickedIdx))S.pickedIdx=[];
+  let i=(typeof idx==='number'&&isFinite(idx))?Math.round(idx):-1;   // 点果传序号；按钮 / 事件对象都不算
+  if(i<0){for(let k=0;k<refs;k++){if(!S.pickedIdx.includes(k)){i=k;break;}}}
+  if(i<0||i>=refs||S.pickedIdx.includes(i))return;
+  S.pickedIdx.push(i);
+  S.picked=S.pickedIdx.length;
+  ledger.fruits.push({word:S.seed,idx:i,kind:fruitKindOf(S),title:refTitle(S.seed,i)});
   syncUI();render();
 }
 function doWater(){
@@ -2032,11 +2235,13 @@ const state={
   skeleton:'n',leafShape:'ellipse',syllables:4,phyl:'alt',
   etym:'latin',root:'norm',affixFam:'nsuf',affix:'-ity',graft:1,graftLeaf:'broad',
   growth:0.9,leafAmount:0.9,wither:0,
-  fruits:7,picked:0,formsNoun:1,formsVerb:0,formsOther:0,fruitKind:'auto',
+  fruits:7,picked:0,pickedIdx:[],formsNoun:1,formsVerb:0,formsOther:0,fruitKind:'auto',
   tone:2,
-  forestN:20,forestW:720,pageSize:0,autoPage:true,page:1,mycelium:true,aerial:true,aerialK:1,mist:true,lod:true,decor:true
+  forestN:20,forestW:560,forestK:1,pageSize:0,autoPage:true,page:1,mycelium:true,aerial:true,aerialK:1,mist:true,lod:true,decor:true
 };
 let lastModel=null;
+const VIEW_KEYS=['detail','ladder','forest','grove','store','assets'];
+const VIEW_NAMES={detail:'单树详情',ladder:'状态阶梯',forest:'林分视图',grove:'森林视图',store:'仓库',assets:'素材库'};
 
 function fillSelect(id,arr,valKey,labKey){
   const el=document.getElementById(id);
@@ -2045,6 +2250,23 @@ function fillSelect(id,arr,valKey,labKey){
 function chips(el,arr,onPick){
   el.innerHTML=arr.map((a,i)=>'<button class="chip" data-i="'+i+'">'+a+'</button>').join('');
   el.addEventListener('click',e=>{const b=e.target.closest('.chip');if(!b)return;onPick(+b.dataset.i);});
+}
+/* 已摘果实的序号表与「已摘」滑块对齐。
+   点果摘取写 pickedIdx（序号表）；滑块只管数量：往上调补最早还没摘的，往下调撤掉最后摘的那颗。
+   引用次数被调小时，超出范围的已摘果直接作废 —— 树上的果永远不超过引用次数。 */
+function normPicked(S){
+  const refs=Math.max(0,Math.round(+S.fruits||0));
+  if(!Array.isArray(S.pickedIdx))S.pickedIdx=[];
+  S.pickedIdx=S.pickedIdx.filter(i=>i>=0&&i<refs);
+  const want=clamp(Math.round(+S.picked||0),0,refs);
+  while(S.pickedIdx.length>want)S.pickedIdx.pop();
+  while(S.pickedIdx.length<want){
+    let k=-1;
+    for(let i=0;i<refs;i++){if(!S.pickedIdx.includes(i)){k=i;break;}}
+    if(k<0)break;
+    S.pickedIdx.push(k);
+  }
+  S.picked=S.pickedIdx.length;
 }
 function syncLedger(){
   const el=document.getElementById('ledger');if(!el)return;
@@ -2059,6 +2281,7 @@ function syncLedger(){
 function syncUI(){
   const S=state;
   S.tone=affixTone(S.affixFam);                 // 叶色永远跟着词缀族走
+  normPicked(S);
   document.querySelectorAll('[data-k]').forEach(el=>{
     const k=el.dataset.k;
     if(el.type==='checkbox')el.checked=!!S[k];
@@ -2066,7 +2289,7 @@ function syncUI(){
   });
   document.querySelectorAll('[data-v]').forEach(el=>{
     const k=el.dataset.v,v=S[k];
-    el.textContent=(k==='growth'||k==='leafAmount'||k==='wither'||k==='aerialK')?Math.round(v*100)+'%':v;
+    el.textContent=(k==='growth'||k==='leafAmount'||k==='wither'||k==='aerialK')?Math.round(v*100)+'%':(k==='forestK'?Number(v).toFixed(2):v);
   });
   /* 已摘不能超过引用次数 */
   if(S.picked>S.fruits)S.picked=S.fruits;
@@ -2084,7 +2307,7 @@ function syncUI(){
   if(pvEl)pvEl.textContent=pages>1?(S.page+' / '+pages):'—';
   document.querySelectorAll('#stageChips .chip').forEach((c,i)=>c.classList.toggle('on',Math.abs(S.growth-STAGES[i].growth)<0.02&&Math.abs(S.leafAmount-STAGES[i].leafAmount)<0.02));
   document.querySelectorAll('#leafChips .chip').forEach((c,i)=>c.classList.toggle('on',Math.abs(S.leafAmount-LEAF_STEPS[i][1])<0.02));
-  document.querySelectorAll('#viewChips .chip').forEach(c=>c.classList.toggle('on',c.dataset.i===S.view));
+  document.querySelectorAll('#viewChips .chip').forEach(c=>c.classList.toggle('on',VIEW_KEYS[+c.dataset.i]===S.view));
   document.querySelectorAll('#renderChips .chip').forEach(c=>c.classList.toggle('on',c.dataset.i===S.renderer));
   syncLedger();
 }
@@ -2117,24 +2340,87 @@ function render(){
       labs.appendChild(d);
     });
     /* 交互层：透明 DOM 热区 */
+    const isGrove=S.view==='grove';
+    /* 森林视图：平时一个词都不标；指到哪棵树，哪棵树高亮并浮出它的单词 */
+    const hotLab=document.createElement('div');hotLab.className='lab hotlab';hotLab.style.display='none';
+    const showWord=(h,tr)=>{
+      hotLab.innerHTML='<b>'+tr.info.word+'</b>';
+      hotLab.style.display='block';
+      hotLab.style.left=clamp(h.x+h.w/2,48,model.w-48)+'px';
+      hotLab.style.top=Math.max(4,h.y-15)+'px';
+    };
+    const hideWord=()=>{hotLab.style.display='none';};
+    const hiTree=id=>{
+      if(!svg)return;
+      svg.querySelectorAll('g').forEach(g=>{
+        const t2=model.trees.find(x=>x.id===g.dataset.id);
+        if(!id||!t2){g.style.opacity='';g.style.filter='';return;}
+        if(g.dataset.id===id){g.style.opacity='1';g.style.filter='brightness(1.14) drop-shadow(0 0 5px rgba(255,255,255,.6))';}
+        else if(t2.kind==='floor'){g.style.opacity='1';g.style.filter='';}
+        else{g.style.opacity='0.20';g.style.filter='';}     // 其余的树压暗，这棵才跳得出来
+      });
+    };
     model.hotspots.forEach(h=>{
       const b=document.createElement('button');
-      b.className='hot';b.style.left=h.x+'px';b.style.top=h.y+'px';b.style.width=h.w+'px';b.style.height=h.h+'px';
+      b.className='hot'+(isGrove?' treehot':'');b.style.left=h.x+'px';b.style.top=h.y+'px';b.style.width=h.w+'px';b.style.height=h.h+'px';
       b.setAttribute('aria-label','树 '+h.id);b.dataset.id=h.id;
       const tr=model.trees.find(t=>t.id===h.id);
-      b.addEventListener('mouseenter',e=>{
-        tip(h.x,h.y,'<b>'+tr.info.word+'</b><br>'+stageName2(tr)+'<br>叶片 '+tr.info.leaves+'<br>词族 '+tr.info.fam);
-        if(svg){
-          svg.querySelectorAll('g').forEach(g=>{const t2=model.trees.find(x=>x.id===g.dataset.id);
-            g.style.opacity=(t2.info.fam===tr.info.fam)?1:0.22;});
-          svg.querySelectorAll('path[stroke]').forEach(p=>{p.style.opacity=p.dataset.fam===tr.info.fam?1:0.15;});
-        }
-      });
-      b.addEventListener('mouseleave',()=>{hideTip();if(svg){svg.querySelectorAll('g').forEach(g=>g.style.opacity='');svg.querySelectorAll('path[stroke]').forEach(p=>p.style.opacity='');}});
-      b.addEventListener('click',()=>{const w=WORDS.find(x=>x.w===tr.info.word);if(w){Object.assign(state,wordParams(w),{seed:w.w,word:w.w});syncUI();render();}});
+      if(isGrove){
+        b.addEventListener('mouseenter',()=>{hiTree(h.id);showWord(h,tr);});
+        b.addEventListener('mouseleave',()=>{hiTree(null);hideWord();});
+        /* 点树 → 跳到这棵树对应的单词树（单树详情） */
+        b.addEventListener('click',()=>{
+          const w=WORDS.find(x=>x.w===tr.info.word);
+          if(w)applyWord(w);else Object.assign(state,{seed:tr.info.word,word:'',pickedIdx:[],picked:0});
+          state.view='detail';
+          syncUI();render();
+        });
+      }else{
+        b.addEventListener('mouseenter',e=>{
+          tip(h.x,h.y,'<b>'+tr.info.word+'</b><br>'+stageName2(tr)+'<br>叶片 '+tr.info.leaves+'<br>词族 '+tr.info.fam);
+          if(svg){
+            svg.querySelectorAll('g').forEach(g=>{const t2=model.trees.find(x=>x.id===g.dataset.id);
+              g.style.opacity=(t2.info.fam===tr.info.fam)?1:0.22;});
+            svg.querySelectorAll('path[stroke]').forEach(p=>{p.style.opacity=p.dataset.fam===tr.info.fam?1:0.15;});
+          }
+        });
+        b.addEventListener('mouseleave',()=>{hideTip();if(svg){svg.querySelectorAll('g').forEach(g=>g.style.opacity='');svg.querySelectorAll('path[stroke]').forEach(p=>p.style.opacity='');}});
+        b.addEventListener('click',()=>{const w=WORDS.find(x=>x.w===tr.info.word);if(w){Object.assign(state,wordParams(w),{seed:w.w,word:w.w});syncUI();render();}});
+      }
       labs.appendChild(b);
     });
-    /* 详情档：逐片叶 / 每颗果 / 每朵花可点 */
+    labs.appendChild(hotLab);
+    /* 详情档：每颗果一个透明热区 —— 点哪颗摘哪颗（SVG / Canvas、是否合并 path 都生效） */
+    if(S.view==='detail'&&model.trees[0]&&model.trees[0].fruits){
+      const t=model.trees[0];
+      t.fruits.forEach(f=>{
+        const b=document.createElement('button');
+        const r=Math.max(f.r*1.35,7/t.scale);            // 屏幕上一个够点得到的圆
+        b.className='hot fruithot';
+        b.style.left=(t.x+f.x*t.scale-r*t.scale)+'px';b.style.top=(t.y+f.y*t.scale-r*t.scale)+'px';
+        b.style.width=b.style.height=(r*t.scale*2)+'px';
+        b.setAttribute('aria-label','果 '+(f.i+1));
+        const K=FRUIT_KINDS[fruitKindOf(S)]||FRUIT_KINDS[0];
+        /* 高亮与叶片同一条路：把这一颗果的 path 提亮（brightness 1.18）。
+           合并 path / Canvas 下拿不到单颗果的 path，就用 backdrop-filter 把果下面的画面提亮 ——
+           两种情况都不画圈、不加底色。 */
+        let lit=[];
+        const light=on=>{
+          if(lit.length){lit.forEach(p=>{p.style.filter=on?'brightness(1.18)':'';});}
+          else b.style.backdropFilter=on?'brightness(1.18)':'';
+        };
+        b.addEventListener('mouseenter',()=>{
+          if(svg&&!merged)lit=[...svg.querySelectorAll('path.fruit')].filter(p=>+p.dataset.fruit===f.i);
+          light(true);
+          tip(t.x+f.x*t.scale,t.y+f.y*t.scale,'果 #'+f.i+' · 第 '+(f.i+1)+' 次引用<br>'+
+            K.name+'（字母数 '+lettersOf(normSeed(S.seed)).length+' → 最大素因子 '+(K.prime||'—')+'）<br><b>点一下就摘下这一颗</b>');
+        });
+        b.addEventListener('mouseleave',()=>{light(false);hideTip();});
+        b.addEventListener('click',()=>{light(false);hideTip();pickFruit(f.i);});
+        labs.appendChild(b);
+      });
+    }
+    /* 详情档：逐片叶 / 每朵花可点（果实的悬停与摘取走上面的透明热区） */
     if(svg&&S.view==='detail'&&!merged){
       svg.addEventListener('mouseover',e=>{
         const t=e.target;
@@ -2143,11 +2429,6 @@ function render(){
         if(t.classList.contains('leaf')){
           t.style.filter='brightness(1.18)';
           tip(e.clientX-r.left,e.clientY-r.top,'叶 #'+t.dataset.leaf+' · '+['暗层','主层','亮层'][+t.dataset.shade]);
-        }else if(t.classList.contains('fruit')){
-          t.style.filter='brightness(1.15)';
-          const K=FRUIT_KINDS[+t.dataset.fruitKind]||FRUIT_KINDS[0];
-          tip(e.clientX-r.left,e.clientY-r.top,'果 #'+t.dataset.fruit+' · 第 '+(+t.dataset.fruit+1)+' 次引用<br>'+
-            K.name+'（字母数 '+t.dataset.len+' → 最大素因子 '+(K.prime||'—')+'）<br><b>点一下就摘下来</b>');
         }else if(t.classList.contains('flower')){
           t.style.filter='brightness(1.12)';
           const K=FLOWER_KINDS[t.dataset.flower]||FLOWER_KINDS.noun;
@@ -2156,11 +2437,6 @@ function render(){
       });
       svg.addEventListener('mouseout',e=>{const t=e.target;
         if(t.classList&&(t.classList.contains('leaf')||t.classList.contains('fruit')||t.classList.contains('flower'))){t.style.filter='';hideTip();}});
-      /* 点果即摘：摘走的果不再渲染，进仓库 */
-      svg.addEventListener('click',e=>{
-        const t=e.target;
-        if(t.classList&&t.classList.contains('fruit')){hideTip();pickFruit();}
-      });
     }
     /* 统计 */
     const all=model.trees.reduce((a,t)=>{a.prims+=t.prims.length;a.vis+=t.stats.visible;a.tot+=t.stats.leaves;a.ms+=t.stats.ms;
@@ -2168,7 +2444,8 @@ function render(){
     const cols=[...all.cols];
     const st0=model.trees[0]&&model.trees[0].stats;
     const fruitSpan=(st0&&st0.refs!==undefined)
-      ?'<span>果 <b>'+st0.fruits+'</b> 颗在树上（引用 '+st0.refs+' − 已摘 '+st0.picked+'，上限 '+FRUIT_POOL+'）</span>'+
+      ?'<span>果 <b>'+st0.fruits+'</b> 颗在树上（引用 '+st0.refs+' − 已摘 '+st0.picked+'，上限 '+FRUIT_POOL+
+       (st0.pending?'，'+st0.pending+' 颗等位子':'')+'）</span>'+
        '<span>果形 <b>'+(FRUIT_KINDS[st0.fruitKind]||FRUIT_KINDS[0]).name+'</b></span>'
       :'';
     document.getElementById('stats').innerHTML=
@@ -2190,7 +2467,8 @@ function render(){
         ' · 节疤 '+(pl?pl.knots.length:0)+' 个'+(pl&&pl.clumpN?' · 丛生 '+pl.clumpN+' 干':'')+(pl&&pl.fork?' · 双叉':'')+
         (pl&&pl.inferred?' · <b style="color:#b7791f">语源缺失，干型由词根推定</b>':'');
       note+='<br><b>果</b>：字母数 <b>'+len+'</b> → 最大素因子 <b>'+(pf||'无')+'</b> → <b>'+K.name+'</b>'+
-        ' · 引用 '+refs+' 次 − 已摘 '+pk+' = '+(refs-pk)+' 颗待显示，树上渲染 <b>'+Math.min(FRUIT_POOL,refs-pk)+'</b> 颗（上限 '+FRUIT_POOL+'）';
+        ' · 引用 '+refs+' 次 − 已摘 '+pk+' = '+(refs-pk)+' 颗，树上渲染 <b>'+(t0&&t0.stats?t0.stats.fruits:0)+'</b> 颗（挂点上限 '+FRUIT_POOL+'）'+
+        (t0&&t0.stats&&t0.stats.pending?'，另有 '+t0.stats.pending+' 颗等挂点空出来':'');
       note+='<br><b>叶色</b>：词缀族 <b>'+((AFFIX_FAMILIES.find(f=>f.key===S.affixFam)||AFFIX_FAMILIES[0]).name)+'</b>'+
         (S.affix?'（'+S.affix+'）':'')+' → <b>'+TONES[affixTone(S.affixFam)].name+'</b>';
     }
@@ -2207,18 +2485,24 @@ function render(){
     }
     if(S.view==='grove'&&model.metrics){
       const m=model.metrics;
-      note+='<br><b>森林校验</b>：'+m.layers+' 层 · 近层缩放 '+m.scale+' · 林冠覆盖率 <b style="color:'+(m.cover>=0.6?'inherit':'#c0392b')+'">'+Math.round(m.cover*100)+'%</b>'+
+      note+='<br><b>卡片</b>：'+model.w+' × '+model.h+'（高宽比 <b style="color:'+(m.cardOk?'inherit':'#c0392b')+'">'+m.aspect.toFixed(2)+'</b>，目标 0.7–1.3）· 森林 '+m.forest+' 棵 / 草原灌木（短语 + 专名）'+m.phrases+' 棵 · '+
+        m.rows+' 排 · 近排缩放 '+m.scale+' · 后排行距 <b>'+m.gap.toFixed(2)+'</b>×冠高'+(m.fit?'':' · <b style="color:#c0392b">树太多，这个宽度下装不下</b>')+
+        ' · 后排树干 <b style="color:'+(m.backTrunks?'#c0392b':'inherit')+'">'+m.backTrunks+'</b>（应为 0）· 墨绿阴影带 <b style="color:'+(m.bands?'#c0392b':'inherit')+'">'+m.bands+'</b>（应为 0）';
+      note+='<br><b>森林校验</b>：林冠覆盖率 <b style="color:'+(m.cover>=0.6?'inherit':'#c0392b')+'">'+Math.round(m.cover*100)+'%</b>'+
         ' · 树冠平均重叠 '+Math.round(m.avgOv*100)+'% · 平均冠宽 '+Math.round(m.avgCrown)+'px'+
         ' · 天空封顶率 <b style="color:'+(m.canopyTop>=0.6?'inherit':'#c0392b')+'">'+Math.round(m.canopyTop*100)+'%</b>（下限 60%）'+
         ' · <b style="color:'+(m.lushOk?'inherit':'#c0392b')+'">葱郁度 '+Math.round(m.lush*100)+'%</b>（下限 50%）· 出界 '+m.out+' · 顶边裁切 '+m.cut;
-      if(m.nearLum!=null)note+='<br><b>远近的绿</b>：近景主色 明度 '+Math.round(m.nearLum)+' / 饱和 '+Math.round(m.nearSat*100)+'% / 冷暖 '+Math.round(m.nearCool)+
-        ' → 远景 明度 <b style="color:'+(m.dLum>=6?'inherit':'#c0392b')+'">'+Math.round(m.farLum)+'</b>（'+(m.dLum>=0?'+':'')+Math.round(m.dLum)+'）'+
-        ' / 饱和 <b style="color:'+(m.dSat<=-0.02?'inherit':'#c0392b')+'">'+Math.round(m.farSat*100)+'%</b>（'+(m.dSat>=0?'+':'')+Math.round(m.dSat*100)+'%）'+
-        ' / 冷暖 <b style="color:'+(m.dCool>=6?'inherit':'#c0392b')+'">'+Math.round(m.farCool)+'</b>（'+(m.dCool>=0?'+':'')+Math.round(m.dCool)+'）'+
-        (m.depthOk?'':' · <b style="color:#c0392b">透视未生效</b>：远景没有同时变亮、变灰、变冷')+
-        ' · 同景深明度差 <b style="color:'+(m.lightOk?'inherit':'#c0392b')+'">'+Math.round(m.spread)+'</b>（下限 14，检验「有深有浅」）';
-      if(m.lush<0.5||m.avgCrown<22)note+='<br><b style="color:#c0392b">不够葱郁</b>：树太少或画布太宽，林冠连不成片。增加树数量，或缩小画布宽度。';
+      note+='<br><b>不做景深</b>：远排主色 <b style="color:'+(m.farFlat?'inherit':'#c0392b')+'">'+(m.farFlat?'= 基础主色 #2a7236':'被改过了')+'</b>'+
+        (m.depthOk?'':' · <b style="color:#c0392b">景深漏回来了</b>：远排颜色不是基础主色')+
+        ' · 灰绿树冠 <b style="color:'+(m.olive?'#c0392b':'inherit')+'">'+m.olive+'</b>（应为 0，森林档不画枯萎）'+
+        ' · 近排明度差 <b style="color:'+(m.lightOk?'inherit':'#c0392b')+'">'+Math.round(m.spread)+'</b>（下限 14，检验近排「有深有浅」）';
+      note+='<br><b>受光逐排递减</b>：各排受光强度 <b style="color:'+(m.litMono?'inherit':'#c0392b')+'">'+m.rowHl.map(v=>v.toFixed(2)).join(' → ')+'</b>（最前排 → 最后排，必须严格递减）'+
+        ' · 受光层渐变 <b style="color:'+(m.litGrad===m.lit?'inherit':'#c0392b')+'">'+m.litGrad+'/'+m.lit+'</b>（一律渐变，不许平涂亮斑）'+
+        ' · 每排都受光 <b style="color:'+(m.litAll?'inherit':'#c0392b')+'">'+(m.litAll?'是':'否')+'</b>（没有哪一排断光）'+
+        ' · 远排受光强度 <b style="color:'+(m.farLitOk?'inherit':'#c0392b')+'">'+m.farHl.toFixed(2)+'</b>（上限 0.50，远排只罩一层微光）';
+      if(m.lush<0.5||m.avgCrown<22)note+='<br><b style="color:#c0392b">不够葱郁</b>：树太少或卡片太宽，林冠连不成片。增加树数量，或调小卡片宽度。';
       else if(m.canopyTop<0.6)note+='<br><b style="color:#c0392b">天露得太多</b>：最上面那条天空带还有 '+Math.round((1-m.canopyTop)*100)+'% 没被树冠盖住，不够「遮天蔽日」。';
+      if(!m.cardOk)note+='<br><b style="color:#c0392b">卡片不是近似正方形</b>：高宽比 '+m.aspect.toFixed(2)+'。调整「卡片高宽比」或树数量。';
     }
     document.getElementById('note').innerHTML=note;
     document.getElementById('err').textContent='';
@@ -2226,16 +2510,17 @@ function render(){
 }
 function stageName2(tr){return tr.info.stage+(tr.info.pos?' · '+tr.info.pos+'.':'');}
 const NOTE={
-  detail:'<b>单树详情档</b>：不合并 path，每片叶 / 每颗果 / 每朵花都是独立元素（悬停可看序号，<b>点果即摘</b>）。<b>种子 = 单词本身</b>：骨架、每片叶、每颗果、每朵花的位置全部由种子决定，可复现。<b>树干 = 语源 + 词根</b>（6 种干型 × 5 种树皮 × 根颈 × 节疤）；<b>叶色 = 词缀族</b>；<b>果 = 文章引用次数</b>，果形由字母数的最大素因子算出；<b>花 = 特殊词形</b>。生长为 0 时已经是发芽状态。',
+  detail:'<b>单树详情档</b>：不合并 path，每片叶 / 每朵花都是独立元素（悬停可看序号）。<b>果实点哪颗摘哪颗</b> —— 悬停看它是第几次引用，点一下只摘这一颗；摘下的果不再回到树上，其余的果留在原位。<b>种子 = 单词本身</b>：骨架、每片叶、每颗果、每朵花的位置全部由种子决定，可复现。<b>树干 = 语源 + 词根</b>（6 种干型 × 5 种树皮 × 根颈 × 节疤）；<b>叶色 = 词缀族</b>；<b>果 = 文章引用次数</b>，果形由字母数的最大素因子算出；<b>花 = 特殊词形</b>。生长为 0 时已经是发芽状态。',
   ladder:'<b>状态阶梯</b>：同一份静态参数（同一棵树），只改记忆状态。花（特殊词形）与果（引用）全程不变 —— 用来检查「静态 = 身份证、动态 = 健康读数」这条界线是否成立。',
   forest:'<b>林分视图</b>：每棵树都要认得出。<b>按字母 A→Z 排序</b>（后排 = 靠前的字母），一眼能按字母找词。深度排序 + 空气透视（按颜色：远排更亮更灰更冷，不再用半透明）+ 统一土地 + 地下菌丝 + LOD + 品字形错位。悬停高亮同词族，点树把参数载入左侧面板。',
-  grove:'<b>森林视图</b>（独立生成器）：不追求认树，追求遮天蔽日。树冠 = 多层扁圆团簇而非单片叶，一排排层层叠叠挤满画面；最远处不画树，只画两条连绵的淡色林冠剪影；每排树冠脚下压一片黑绿，看不到林子里面。<b>树形是伞形冠</b>：最宽处在冠的中上部，冠底收窄并压一块暗面。<b>只用一族绿，但远近走的是色带</b>：近处暖而深、远处冷而淡（色相向蓝绿转），光照与阴影只决定深浅。词缀配色与花果都只留在单树档。树按字母 A→Z 排列。验收指标是「林冠覆盖率」「天空封顶率」「葱郁度」与「远近的绿是否真的不同」，不是重叠上限。',
+  grove:'<b>森林视图</b>（独立生成器）：不追求认树，追求遮天蔽日。<b>森林树园是一张近似正方形的卡片</b> —— 树多了往纵向加排、树变小，卡片不会越拉越宽。树冠 = 多层扁圆团簇而非单片叶，一排排层层叠叠挤满画面；最远处不画树，只画两条连绵的林冠剪影。<b>郁郁葱葱全靠树冠密铺</b>：后排没有树干，行距只按冠高算（冠高 × 0.36 左右），冠与冠大幅交叠；<b>每排脚下那片墨绿阴影带已经去掉</b>，不再靠色带垫底。<b>树形是伞形冠</b>：最宽处在冠的中上部，冠底收窄并压一块暗面。<b>只有最前排的树画树干</b>，后排只看得见树冠；最前排与后一排站在同一条地平线上，后一排的树冠正好填满前排树干之间的空隙。<b>短语与组合出的专有名词（多词条目）不进森林</b>，站在森林前方的草原上，一棵一棵看得清，<b>一律画成低矮的灌木</b> —— 贴地、无树干、无牌，不是高树干顶一个树冠（专名与短语用同一种灌木，不做区分）。<b>不做景深</b>：所有排用同一族绿（暗 #12382a / 主 #2a7236 / 亮 #63a23c），远近只靠「后排不画树干 + 树更小 + 受光逐排递减」表达，不靠颜色变淡变冷，也没有雾。<b>受光逐排递减</b> —— 最前排满亮（1），每往后退一排向 0.10 指数衰减（×0.62）：每一排都有光，越远越淡，不会在某一排突然断光；远排只是罩一层微光，不是撒了一地亮片。<b>受光层不是一块块平涂亮斑，而是一片渐变罩光</b> —— 从左上（光来的方向）的亮层一路渐隐到右下角的主色，光是「漫」在树冠上的，亮层强度与受光强度成正比。<b>远排不画暗层</b>：底色一律基础主色，只在左上留一道极淡的亮边，远景林冠是一层层扇贝边；以前远排也铺暗层，团簇缝里漏出来的黑绿碎片像划痕，树一多整片远景就成了噪点墙。<b>近处的树冠有叶团纹理</b>（右下压一层半暗），冠底压一块暗面、右下只留一圈细暗边，不再是三个大药丸加粗黑描边。<b>森林档不画专名的牌</b>（草原上的专名也是灌木），前排树干粗细 / 高矮 / 倾斜带随机。<b>森林档不画枯萎</b>：灰绿树冠在密铺的林子里是一块脏斑，枯萎只留给单树档 / 林分档。词缀配色与花果都只留在单树档。树按字母 A→Z 排列。<b>平时一个词都不标</b>：指到哪棵树，哪棵树高亮（其余压暗）并浮出它的单词；<b>点树跳到那棵树的单词树</b>（单树详情）。验收指标是「林冠覆盖率」「天空封顶率」「葱郁度」「受光逐排递减」「无灰绿树冠」，不是重叠上限。',
   store:'<b>仓库</b>：摘下来的果实。<b>摘走的果不再回到树上</b> —— 想查「这个词到底被哪些文章引用过」，只能来这里看。每颗果 = 一次文章引用；果形仍由该词字母数的最大素因子决定。左侧「经营统计」跨词累计摘果 / 浇水 / 施肥次数。',
   assets:'<b>素材库</b>：9 种果形（标注各自的素因子）+ 3 种花形（名词 / 动词 / 其他词性的特殊词形），各在 13 / 6 px 与 16 / 10 / 6 px 下检验可辨识度；<b>树干生成器的 6 种干型与 5 种树皮</b>各占一行；土地只有一种颜色。'
 };
 
 function applyWord(w){
   Object.assign(state,wordParams(w),{seed:w.w,word:w.w});
+  state.pickedIdx=[];state.picked=0;      // 换词 = 换一棵树，摘果记录重新开始
   /* 记忆状态各词不同；花（特殊词形）与果（引用）来自词卡本身，不随生长阶段变化 */
   const d=[{g:0.9,la:0.9},{g:0.9,la:0.9},{g:0.66,la:0.75},{g:0.8,la:0.75},
     {g:0.9,la:0.9},{g:1,la:1},{g:0.8,la:0.75},{g:0.66,la:0.75},
@@ -2251,8 +2536,8 @@ function init(){
   chips(document.getElementById('stageChips'),STAGES.map(s=>s.name),i=>{
     Object.assign(state,{growth:STAGES[i].growth,leafAmount:STAGES[i].leafAmount,wither:0});syncUI();render();});
   chips(document.getElementById('leafChips'),LEAF_STEPS.map(s=>s[0]),i=>{state.leafAmount=LEAF_STEPS[i][1];syncUI();render();});
-  chips(document.getElementById('viewChips'),[['detail','单树详情'],['ladder','状态阶梯'],['forest','林分视图'],['grove','森林视图'],['store','仓库'],['assets','素材库']].map(a=>a[1]),
-    i=>{state.view=['detail','ladder','forest','grove','store','assets'][i];syncUI();render();});
+  chips(document.getElementById('viewChips'),VIEW_KEYS.map(k=>VIEW_NAMES[k]),
+    i=>{state.view=VIEW_KEYS[i];syncUI();render();});
   chips(document.getElementById('renderChips'),['SVG','Canvas'],i=>{state.renderer=i?'canvas':'svg';syncUI();render();});
   document.querySelectorAll('[data-k]').forEach(el=>{
     const k=el.dataset.k;
@@ -2267,7 +2552,7 @@ function init(){
   });
   document.getElementById('btnWater').addEventListener('click',doWater);
   document.getElementById('btnFert').addEventListener('click',doFert);
-  document.getElementById('btnPick').addEventListener('click',pickFruit);
+  document.getElementById('btnPick').addEventListener('click',()=>pickFruit());
   document.getElementById('btnRandom').addEventListener('click',()=>{
     state.seed='word-'+Math.random().toString(36).slice(2,8);state.word='';syncUI();render();});
   document.getElementById('btnTheme').addEventListener('click',()=>document.body.classList.toggle('dark'));
@@ -2297,12 +2582,13 @@ function init(){
   hp.forEach((v,k)=>{
     if(!(k in state)||['view','renderer','word'].includes(k))return;
     const cur=state[k];
+    if(Array.isArray(cur))return;           // 序号表（pickedIdx）不走 URL
     state[k]=typeof cur==='number'?+v:typeof cur==='boolean'?(v==='1'||v==='true'):v;
   });
   syncUI();render();
 }
 if(typeof document!=='undefined')init();
-if(typeof module!=='undefined')module.exports={generateTree,generateGroveTree,GROVE_SK,WORDS,wordParams,SK,LEAF,TONES,GROUND,AFFIX_FAMILIES,affixTone,FRUIT_KINDS,FRUIT_PRIMES,FLOWER_KINDS,FRUIT_POOL,FLOWER_POOL,TRUNK_FORMS,TRUNK_ETYM,BARK_KINDS,TRUNK_FORM_KEYS,BARK_KEYS,trunkPlan,trunkLeader,trunkW,trunkAt,trunkBody,barkPrims,trunkStems,trunkAll,viewForest,viewGrove,viewLadder,viewDetail,viewStore,viewAssets,mergePrims,autoPageSize,layoutForest,forestMetrics,groveMetrics,DYN,aerial,aerialPrims,lumOf,satOf,ATMOS,normSeed,lettersOf,largestPrimeFactor,fruitKindOf,fruitKindOfLen,fruitCol,fruitPrims,flowerPrims,hangPool,ledger,refTitle,ARTICLES};
+if(typeof module!=='undefined')module.exports={generateTree,generateGroveTree,GROVE_SK,WORDS,wordParams,SK,LEAF,TONES,GROUND,AFFIX_FAMILIES,affixTone,FRUIT_KINDS,FRUIT_PRIMES,FLOWER_KINDS,FRUIT_POOL,FLOWER_POOL,TRUNK_FORMS,TRUNK_ETYM,BARK_KINDS,TRUNK_FORM_KEYS,BARK_KEYS,trunkPlan,trunkLeader,trunkW,trunkAt,trunkBody,barkPrims,trunkStems,trunkAll,viewForest,viewGrove,viewLadder,viewDetail,viewStore,viewAssets,mergePrims,autoPageSize,layoutForest,forestMetrics,groveMetrics,DYN,aerial,aerialPrims,lumOf,satOf,ATMOS,normSeed,lettersOf,largestPrimeFactor,fruitKindOf,fruitKindOfLen,fruitCol,fruitPrims,flowerPrims,hangPool,pickedIdxOf,ledger,refTitle,ARTICLES};
 </script>
 </body>
 </html>
