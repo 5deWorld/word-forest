@@ -1,16 +1,19 @@
 /**
- * 侧栏面板：园目录状态 + 林分视图 + 单树详情。
+ * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情。
  *
  * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；
  * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态。
  *
- * 里程碑一（看见自己的词）：目录选择 + 林分视图 + 悬停 / 点击详情。
- * 解析器未就绪时用示例词表顶替，并在状态栏**明说**，不假装那是用户的词。
+ * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。
+ *
+ * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前
+ * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
  */
 const core = require("./core.js");
 const {buildStand} = require("./stand.js");
 const {sampleCards, cardToParams} = require("./cards.js");
-const {listDocs} = require("./parser.js");
+const {listDocs, scanGarden} = require("./parser.js");
+const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");
 const api = require("./api.js");
 const {Dialog, showMessage, openTab} = require("siyuan");
 
@@ -45,13 +48,19 @@ const createPanel = (ctx) => {
     let pagerEl = null;
     let metricsEl = null;
     let infoEl = null;
+    let footEl = null;
+    let previewEl = null;
+    let scanBtn = null;
 
     let page = 1;
-    let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情
+    let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览
     let detailCard = null;
     let sampleCache = null;
     let lastModel = null;
     let resizeTimer = null;
+    /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
+    let pending = null;
+    let scanning = false;
 
     /* ---------- 数据来源 ---------- */
 
@@ -74,13 +83,22 @@ const createPanel = (ctx) => {
         statusEl.replaceChildren();
         if (source === "garden") {
             statusEl.appendChild(h("span", "wf-badge wf-badge--ok", "园"));
+            const fresh = freshCount(store.data.cards || {});
+            const tail = fresh === list.length
+                ? " · 全部待复习（都还是幼苗）"
+                : (fresh ? " · " + fresh + " 棵待复习" : "");
             statusEl.appendChild(h("span", "wf-status-text",
-                (g ? g.name : "已选目录") + " · " + list.length + " 棵树"));
+                (g ? g.name : "已选目录") + " · " + list.length + " 棵树" + tail));
         } else {
             statusEl.appendChild(h("span", "wf-badge wf-badge--warn", "示例"));
             statusEl.appendChild(h("span", "wf-status-text",
-                g ? ("已选「" + g.name + "」，解析器待规范 —— 当前显示 " + list.length + " 棵示例树")
-                    : ("解析器待规范 —— 当前显示 " + list.length + " 棵示例树")));
+                g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
+                    : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
+        }
+        if (scanBtn) {
+            scanBtn.disabled = scanning || !g;
+            scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
+            scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";
         }
     };
 
@@ -195,7 +213,10 @@ const createPanel = (ctx) => {
             metricsEl.appendChild(d);
         });
         if (!m.legible) {
-            metricsEl.appendChild(h("span", "wf-metric wf-metric--warn", "树太密，已不可辨"));
+            /* 两种「不可辨」要分开说：排得太密（该少放几棵），还是树本身还小（幼苗） */
+            const auto = model.paging && model.paging.auto;
+            metricsEl.appendChild(h("span", "wf-metric wf-metric--warn",
+                auto && auto.relaxed ? "树还小（多为幼苗），冠宽未达成树标准" : "树太密，已不可辨"));
         }
     };
 
@@ -265,6 +286,31 @@ const createPanel = (ctx) => {
             infoEl.appendChild(r);
         });
 
+        /* 解析出来的原文：种下之后才看得到（示例词表没有 text） */
+        const t = card.text || {};
+        const textRows = [];
+        if (t.ipa) {
+            textRows.push(["音标", t.ipa]);
+        }
+        if (t.sense && t.sense.length) {
+            textRows.push(["释义", t.sense.join("；")]);
+        }
+        if (t.memo) {
+            textRows.push(["记忆", t.memo]);
+        }
+        if (t.collocation && t.collocation.length) {
+            textRows.push(["搭配", t.collocation.slice(0, 4).join("；")]);
+        }
+        if (card.extra && card.extra.length) {
+            textRows.push(["未识别", card.extra.map((e) => e.title).join("、")]);
+        }
+        textRows.forEach(([k, v]) => {
+            const r = h("div", "wf-row wf-row--text");
+            r.appendChild(h("span", "wf-row-k", k));
+            r.appendChild(h("span", "wf-row-v", v));
+            infoEl.appendChild(r);
+        });
+
         const actions = h("div", "wf-actions");
         const back = h("button", "wf-btn", "返回林分");
         back.type = "button";
@@ -292,12 +338,163 @@ const createPanel = (ctx) => {
             return;
         }
         renderStatus();
+        const isPreview = mode === "preview" && pending;
+        previewEl.hidden = !isPreview;
+        stage.hidden = !!isPreview;
+        footEl.hidden = !!isPreview;
+        if (isPreview) {
+            infoEl.hidden = true;
+            renderPreview();
+            return;
+        }
         if (mode === "detail" && detailCard) {
             renderDetail();
         } else {
             mode = "stand";
             renderStand();
         }
+    };
+
+    /* ---------- 扫描预览 → 确认种下 ---------- */
+
+    /**
+     * 扫一遍园目录，把解析结果停在 pending 里给用户看。
+     * 这一步**不写 store** —— 预览页上点「确认种下」才写。
+     */
+    const scan = async () => {
+        const g = store.data.garden;
+        if (!g) {
+            showMessage("先选择园目录", 3000, "error");
+            return;
+        }
+        if (scanning) {
+            return;
+        }
+        scanning = true;
+        renderStatus();
+        try {
+            const result = await scanGarden(g.notebook, g.path);
+            pending = {
+                garden: g,
+                result,
+                merged: mergeCards(store.data.cards, result.cards),
+                at: Date.now(),
+            };
+            mode = "preview";
+            detailCard = null;
+        } catch (e) {
+            console.error("[word-forest] 扫描失败：", e);
+            showMessage("扫描失败：" + e.message, 6000, "error");
+        } finally {
+            scanning = false;
+        }
+        render();
+    };
+
+    /** 用户点头：把预览里的结果写进插件状态并落盘。 */
+    const confirmPlant = async () => {
+        if (!pending) {
+            return;
+        }
+        const {garden, result, merged} = pending;
+        const n = Object.keys(merged.cards).length;
+        store.data.cards = merged.cards;
+        store.data.garden = Object.assign({}, garden, {
+            plantedAt: new Date().toISOString(),
+            plantedCount: n,
+            lastStats: result.stats,
+        });
+        try {
+            await store.save();
+        } catch (e) {
+            showMessage("保存失败：" + e.message, 6000, "error");
+            return;
+        }
+        pending = null;
+        mode = "stand";
+        page = 1;
+        detailCard = null;
+        render();
+        showMessage("已种下 " + n + " 棵树（新增 " + merged.added.length
+            + " · 形态有变 " + merged.updated.length + " · 移除 " + merged.removed.length + "）", 5000, "info");
+    };
+
+    const cancelPreview = () => {
+        pending = null;
+        mode = "stand";
+        render();
+    };
+
+    const renderPreview = () => {
+        const {garden, result, merged} = pending;
+        const stats = result.stats || {};
+        const total = Object.keys(merged.cards).length;
+        previewEl.replaceChildren();
+        previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));
+        previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));
+
+        const gridOf = (rows) => {
+            const grid = h("div", "wf-preview-grid");
+            rows.forEach(([k, v]) => {
+                const cell = h("div", "wf-preview-cell");
+                cell.appendChild(h("span", "wf-preview-k", k));
+                cell.appendChild(h("span", "wf-preview-v", String(v)));
+                grid.appendChild(cell);
+            });
+            return grid;
+        };
+
+        previewGroups(stats).forEach((g) => {
+            const box = h("div", "wf-preview-group");
+            box.appendChild(h("div", "wf-preview-gtitle", g.title));
+            box.appendChild(gridOf(g.rows));
+            if (g.note) {
+                box.appendChild(h("div", "wf-preview-note", g.note));
+            }
+            previewEl.appendChild(box);
+        });
+
+        /* 与已种下的卡合并的预演 —— 重扫不该丢复习进度 */
+        const have = Object.keys(store.data.cards || {}).length;
+        if (have) {
+            const box = h("div", "wf-preview-group");
+            box.appendChild(h("div", "wf-preview-gtitle", "与已种下的 " + have + " 棵合并"));
+            box.appendChild(gridOf([
+                ["新增", merged.added.length],
+                ["形态有变", merged.updated.length],
+                ["原样保留", merged.kept.length],
+                ["移除", merged.removed.length],
+            ]));
+            box.appendChild(h("div", "wf-preview-note",
+                "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；园里删掉的卡会移除。"));
+            previewEl.appendChild(box);
+        }
+
+        const sample = sampleOf(merged.cards, 6);
+        if (sample.length) {
+            const box = h("div", "wf-preview-group");
+            box.appendChild(h("div", "wf-preview-gtitle", "抽样看看认得对不对"));
+            sample.forEach((s) => {
+                const row = h("div", "wf-preview-sample");
+                row.appendChild(h("span", "wf-preview-word", s.word));
+                row.appendChild(h("span", "wf-preview-pos", s.pos));
+                row.appendChild(h("span", "wf-preview-sense", [s.ipa, s.sense].filter(Boolean).join("  ")));
+                box.appendChild(row);
+            });
+            previewEl.appendChild(box);
+        }
+
+        const actions = h("div", "wf-actions");
+        const ok = h("button", "wf-btn wf-btn--primary", total > 0 ? "确认种下 " + total + " 棵" : "没有可种的词卡");
+        ok.type = "button";
+        ok.disabled = total <= 0;
+        ok.addEventListener("click", confirmPlant);
+        const cancel = h("button", "wf-btn", "取消");
+        cancel.type = "button";
+        cancel.addEventListener("click", cancelPreview);
+        actions.appendChild(ok);
+        actions.appendChild(cancel);
+        previewEl.appendChild(actions);
     };
 
     /* ---------- 选园目录 ---------- */
@@ -347,10 +544,11 @@ const createPanel = (ctx) => {
                 return;
             }
             dialog.destroy();
+            pending = null;
             page = 1;
             mode = "stand";
             render();
-            showMessage("已选园目录：" + name, 3000, "info");
+            showMessage("已选园目录：" + name + " —— 点「扫描预览」看解析结果，确认后种下", 4000, "info");
         };
 
         const drawMain = async () => {
@@ -435,6 +633,10 @@ const createPanel = (ctx) => {
         pick.type = "button";
         pick.addEventListener("click", openPicker);
         actions.appendChild(pick);
+        scanBtn = h("button", "wf-btn wf-btn--primary", "扫描预览");
+        scanBtn.type = "button";
+        scanBtn.addEventListener("click", scan);
+        actions.appendChild(scanBtn);
         head.appendChild(actions);
         root.appendChild(head);
 
@@ -457,12 +659,16 @@ const createPanel = (ctx) => {
         infoEl.hidden = true;
         root.appendChild(infoEl);
 
-        const foot = h("div", "wf-foot");
+        previewEl = h("div", "wf-preview");
+        previewEl.hidden = true;
+        root.appendChild(previewEl);
+
+        footEl = h("div", "wf-foot");
         pagerEl = h("div", "wf-pager");
         metricsEl = h("div", "wf-metrics");
-        foot.appendChild(pagerEl);
-        foot.appendChild(metricsEl);
-        root.appendChild(foot);
+        footEl.appendChild(pagerEl);
+        footEl.appendChild(metricsEl);
+        root.appendChild(footEl);
 
         element.replaceChildren(root);
         render();
@@ -479,6 +685,7 @@ const createPanel = (ctx) => {
 
     const destroy = () => {
         clearTimeout(resizeTimer);
+        pending = null;
         if (root && root.parentNode) {
             root.parentNode.removeChild(root);
         }

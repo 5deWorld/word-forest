@@ -223,6 +223,105 @@
     word-break: break-word;
 }
 
+/* 解析出来的原文：可能很长，限高可滚，不把面板撑爆 */
+.wf-row--text .wf-row-v {
+    max-height: 54px;
+    overflow: auto;
+    color: var(--b3-theme-on-surface-light);
+}
+
+/* ---------- 扫描预览 ---------- */
+
+.wf-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 6px;
+    background: var(--b3-theme-surface);
+}
+
+.wf-preview[hidden] {
+    display: none;
+}
+
+.wf-preview-title {
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.wf-preview-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--b3-border-color);
+}
+
+.wf-preview-gtitle {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-preview-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 14px;
+}
+
+.wf-preview-cell {
+    display: flex;
+    gap: 4px;
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.wf-preview-k {
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-preview-v {
+    font-variant-numeric: tabular-nums;
+}
+
+.wf-preview-note {
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-preview-sample {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    font-size: 12px;
+    line-height: 18px;
+}
+
+.wf-preview-word {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.wf-preview-pos {
+    flex: 0 0 auto;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: var(--b3-theme-surface-light);
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-preview-sense {
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--b3-theme-on-surface-light);
+}
+
 /* ---------- 底栏：分页 + 指标 ---------- */
 
 .wf-foot {

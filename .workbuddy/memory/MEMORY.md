@@ -21,5 +21,7 @@
 - 短语与专有名词在林分里画成**低矮灌木**，不画成树
 - 插件交付形态：思源只加载单个 `index.js` + `index.css`，`src/` 多文件经 `build.mjs` 零依赖拼接
 - `src/core.js` 由 `tools/extract-core.mjs` 从 `prototype/tree-generator.html` 自动切片生成，不手改、不写死行号
-- 改完跑 `node plugin/tests/run.mjs`（core 一致性 / 解析器 / 林分 / 打包产物，共 91 项）
+- 改完跑 `node plugin/tests/run.mjs`（6 个文件共 117 项：core 一致性 / 解析器 / 种下 / 面板 / 林分 / 打包产物），
+  再跑 `node plugin/build.mjs --check` 确认产物与 src 一致
+- **预览不落盘**：扫描结果只停在面板局部变量里，点「确认种下」才写 `store.data.cards`；重扫保留记忆状态
 - 调试解析器用 `node plugin/tools/dump-garden.mjs`（对着运行中的思源跑真实解析；Git Bash 下传 `/` 开头的路径要加 `MSYS_NO_PATHCONV=1`）

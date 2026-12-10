@@ -188,6 +188,42 @@ check("自动分页：画布越窄每页树越少", () => {
     assert(wide.per >= 1 && narrow.per >= 1, "每页至少 1 棵");
 });
 
+check("自动分页：一片新种的幼苗不会退化成每页 1 棵", () => {
+    /* 回归：683 张刚种下的卡全是「发芽 / 零叶」，冠宽天生小。
+       拿成树的 46px 尺子量幼苗，二分会一路退到每页 1 棵 —— 几百页没法看。 */
+    const many = [];
+    for (let i = 0; i < 200; i++) {
+        many.push(emptyCard("sprout" + i, "doc-" + i));
+    }
+    const r = solvePageSize(many, 560, {});
+    assert(r.per >= 10, "每页应放得下多棵幼苗，实际 " + r.per);
+    assert(r.relaxed === true, "幼苗页应触发放宽");
+    assert(r.crown >= 24, "最坏一页的冠宽不应低于 24px 的底线，实际 " + r.crown);
+});
+
+check("自动分页：成树批不放宽（每页树数由严格阈值决定）", () => {
+    const many = [];
+    for (let i = 0; i < 60; i++) {
+        const c = emptyCard("tree" + i, "doc-" + i);
+        c.stage = "成材";
+        c.leafTier = "full";
+        many.push(c);
+    }
+    const r = solvePageSize(many, 720, {});
+    assert(r.per >= 2, "成树批每页应放得下多棵，实际 " + r.per);
+    /* 成树批里也有偏小的树，那些页会走放宽；但最坏一页仍须达到 46px 的可辨下限 */
+    assert(r.crown >= 46, "成树批最坏页冠宽应达到 46px 的可辨下限，实际 " + r.crown);
+});
+
+check("自动分页：同一张卡改了字段，尺寸跟着重算（缓存带指纹）", () => {
+    const c = emptyCard("grow", "doc-grow");
+    const before = solvePageSize([c], 720, {});
+    c.stage = "成材";
+    c.leafTier = "full";
+    const after = solvePageSize([c], 720, {});
+    assert(after.natural > before.natural, "长成成树后自然冠宽应更大（" + before.natural + " → " + after.natural + "）");
+});
+
 /* ---------- 指标 ---------- */
 check("指标：不出界、不裁切、可辨", () => {
     const m = buildStand(cards, base);

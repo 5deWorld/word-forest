@@ -18,19 +18,56 @@ const {
     GROUND, mix, dstr, ellipse, clamp, r2, aerialPrims, stageName,
 } = core;
 
-/** 词卡 → 布局求解器要的 item（先按 scale=1 生成一次，量出冠宽 / 冠高）。 */
-const itemsOf = (cards) => cards.map((card, i) => {
-    const p = Object.assign(cardToParams(card), {lod: "detail", withSoil: false, decor: false});
-    const t = generateTree(p);
-    const b = t.bounds;
-    return {
-        p, card, t, zone: "all",
-        cw: b.maxX - b.minX, ch: -b.minY,
-        vigor: 0.74 + 0.26 * clamp(p.growth, 0, 1),
-        idx: i,
-        bminX: b.minX, bmaxX: b.maxX, bminY: b.minY, bmaxY: b.maxY,
-    };
-});
+/**
+ * 量一棵树的「尺寸」：先按 scale=1 生成一次，量出冠宽 / 冠高，布局才有依据。
+ *
+ * 结果按词卡对象缓存（WeakMap）：自动分页要对**全部页**反复试每页树数，
+ * 不缓存就是几千次 generateTree —— 683 张卡的实测从几百毫秒降到几十毫秒。
+ *
+ * 缓存带指纹：词卡对象是同一个但字段被改了（改词缀、改阶段、摘了果），
+ * 指纹就变了，尺寸重新量 —— 否则「改一棵树只影响那棵树」会被缓存吃掉。
+ */
+const dimsCache = new WeakMap();
+
+/** 参与形态 / 生长的字段（card.text 那些展示文本不影响树，不必进指纹）。 */
+const SHAPE_FIELDS = [
+    "id", "word", "pos", "syl", "affix", "etym", "root", "phyl", "graft", "graftLeaf",
+    "refs", "pickedIdx", "fn", "fv", "fo", "stage", "leafTier", "overdue",
+];
+const fingerprint = (card) => JSON.stringify(SHAPE_FIELDS.map((f) => card[f]));
+
+const dimsOf = (card) => {
+    const fp = fingerprint(card);
+    let d = dimsCache.get(card);
+    if (!d || d.fp !== fp) {
+        const p = Object.assign(cardToParams(card), {lod: "detail", withSoil: false, decor: false});
+        const t = generateTree(p);
+        const b = t.bounds;
+        d = {
+            fp, p, t,
+            cw: b.maxX - b.minX, ch: -b.minY,
+            vigor: 0.74 + 0.26 * clamp(p.growth, 0, 1),
+            bminX: b.minX, bmaxX: b.maxX, bminY: b.minY, bmaxY: b.maxY,
+        };
+        dimsCache.set(card, d);
+    }
+    return d;
+};
+
+/**
+ * 词卡 → 布局求解器要的 item。
+ *
+ * 注意 `t`（生成好的树）是**共享**的：谁要改它的图元，先复制（见 buildStand 里的 cloneTree）。
+ */
+const itemsOf = (cards) => cards.map((card, i) => Object.assign({}, dimsOf(card), {
+    card, zone: "all", idx: i,
+}));
+
+/** 复制一棵树（图元数组另起一份），免得改图元时污染缓存里那棵。 */
+const cloneTree = (t) => Object.assign({}, t, {prims: t.prims.slice()});
+
+/** layoutForest 的最大缩放（与 core 一致）—— 自适应阈值要用它估「自然冠宽」。 */
+const MAX_SCALE = 1.7;
 
 /**
  * 自动每页树数：给定画布宽度，求「放几棵还能保持可辨」。
@@ -38,6 +75,14 @@ const itemsOf = (cards) => cards.map((card, i) => {
  * 做法与 core.autoPageSize 一致：二分试每页树数，用同一个求解器实测，
  * 测**全部页里最坏的一页**（每页的词不同，冠宽差异很大）。
  * 推算时用比验收更严的阈值 —— 不留余量会卡在边界上。
+ *
+ * 与原型唯一的差别是**按页的幼苗兜底**：
+ * 46px 是按成树量的经验值，可一片刚种下的幼苗天生就小 —— 实测 683 张新卡
+ * 即使放到最大缩放也只有 35px 冠宽，拿成树的尺子量幼苗，二分会一路退到
+ * 「每页 1 棵」，683 页根本没法看。
+ * 所以每一页各自定下限：整页树放到最大缩放**够得着**严格阈值就用严格阈值（成树页一步不让），
+ * 够不着才放宽到「该页自然冠宽 × 0.75」（且不低于 24px）。
+ * 遮挡与露出率不放松 —— 放宽的只是「树本身小」，不是「排得密」。
  */
 const solvePageSize = (cards, W, opt) => {
     opt = opt || {};
@@ -45,10 +90,17 @@ const solvePageSize = (cards, W, opt) => {
     const minVis = opt.minVis || 0.34;
     const maxOv = opt.maxOv || 0.45;
     const margin = opt.margin == null ? 0.03 : opt.margin;
-    const limCrown = minCrown + 2;
+    const N = cards.length;
+    const avgNat = N
+        ? cards.reduce((a, c) => {
+            const d = dimsOf(c);
+            return a + d.cw * d.vigor;
+        }, 0) / N
+        : 0;
+    const natural = avgNat * MAX_SCALE;       // 这批树放到最大缩放时，冠宽大概多少
+    const strict = minCrown + 2;
     const limVis = minVis + margin;
     const limOv = maxOv - margin;
-    const N = cards.length;
 
     const measure = (per) => {
         const pages = Math.max(1, Math.ceil(N / per));
@@ -56,6 +108,7 @@ const solvePageSize = (cards, W, opt) => {
         let worstVis = 1;
         let worstOv = 0;
         let ok = true;
+        let relaxed = false;
         for (let pg = 1; pg <= pages; pg++) {
             const items = itemsOf(cards.slice((pg - 1) * per, pg * per));
             if (!items.length) {
@@ -63,9 +116,16 @@ const solvePageSize = (cards, W, opt) => {
             }
             const L = layoutForest(items, W, {order: "alpha"});
             const crown = items.reduce((a, it) => a + it.cw * it.vigor * L.scale * (it.rowF || 1), 0) / items.length;
+            /* 这一页的可辨下限：整页树放到最大缩放都够不着严格阈值（一片幼苗）才放宽，
+               够得着就用严格阈值 —— 成树页一步都不让。 */
+            const pageNat = items.reduce((a, it) => a + it.cw * it.vigor, 0) / items.length * MAX_SCALE;
+            const limPage = pageNat >= strict ? strict : Math.max(24, pageNat * 0.75);
+            if (limPage < strict) {
+                relaxed = true;
+            }
             worstCrown = Math.min(worstCrown, crown);
             worstVis = Math.min(worstVis, L.minVis);
-            if (L.warn) {
+            if (L.warn || crown < limPage) {
                 ok = false;
             }
             /* 同排重叠要实测，不能只看求解器的目标值。同排判定用 row，不用包围盒底边 */
@@ -87,31 +147,40 @@ const solvePageSize = (cards, W, opt) => {
             }
         }
         return {
-            per, pages, worstCrown, worstVis, worstOv,
-            ok: ok && worstCrown >= limCrown && worstVis >= limVis && worstOv <= limOv,
+            per, pages, worstCrown, worstVis, worstOv, relaxed,
+            ok: ok && worstVis >= limVis && worstOv <= limOv,
         };
     };
 
     /* per 越大冠宽越小，单调，可以二分 */
-    let lo = 1;
-    let hi = Math.min(N, 60);
-    let best = 1;
-    let info = null;
-    while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        const r = measure(mid);
-        if (r.ok) {
-            best = mid;
-            info = r;
-            lo = mid + 1;
-        } else {
-            hi = mid - 1;
+    const search = () => {
+        let lo = 1;
+        let hi = Math.min(N, 60);
+        let best = 1;
+        let info = null;
+        while (lo <= hi) {
+            const mid = (lo + hi) >> 1;
+            const r = measure(mid);
+            if (r.ok) {
+                best = mid;
+                info = r;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
         }
-    }
-    if (!info) {
-        info = measure(best);
-    }
-    return {per: best, crown: info.worstCrown, pages: Math.max(1, Math.ceil(N / best))};
+        if (!info) {
+            info = measure(best);
+        }
+        return {best, info};
+    };
+
+    const {best, info} = search();
+
+    return {
+        per: best, crown: info.worstCrown, pages: Math.max(1, Math.ceil(N / best)),
+        relaxed: info.relaxed, natural, strict,
+    };
 };
 
 /**
@@ -175,7 +244,8 @@ const buildStand = (cards, opt) => {
     const akF = opt.aerial === false ? 0 : clamp(opt.aerialK == null ? 1 : +opt.aerialK, 0, 2) * 0.75;
     items.forEach((it) => {
         const lod = (opt.lod !== false && it.scale * 100 < 80) ? "garden" : "detail";
-        const t = lod === "detail" ? it.t : generateTree(Object.assign({}, it.p, {lod}));
+        /* 缓存里的树是共享的：要么复制一份再改图元，要么按 LOD 重新生成 */
+        const t = lod === "detail" ? cloneTree(it.t) : generateTree(Object.assign({}, it.p, {lod}));
         t.prims.unshift({k: "shadow", z: 1, f: "rgba(0,0,0,0.10)", d: dstr(ellipse(0, 2, 22, 4.5))});
         /* 空气透视由「颜色」承担：远排更亮更灰更冷，不用半透明（半透明会把树糊成一片） */
         const dp = L.R > 1 ? 1 - it.row / (L.R - 1) : 0;

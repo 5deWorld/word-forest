@@ -2408,18 +2408,21 @@
     /* ==================== src/panel.js ==================== */
     __mods["panel.js"] = function (module, exports, require) {
         /**
-         * 侧栏面板：园目录状态 + 林分视图 + 单树详情。
+         * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情。
          *
          * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；
          * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态。
          *
-         * 里程碑一（看见自己的词）：目录选择 + 林分视图 + 悬停 / 点击详情。
-         * 解析器未就绪时用示例词表顶替，并在状态栏**明说**，不假装那是用户的词。
+         * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。
+         *
+         * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前
+         * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
          */
         const core = require("./core.js");
         const {buildStand} = require("./stand.js");
         const {sampleCards, cardToParams} = require("./cards.js");
-        const {listDocs} = require("./parser.js");
+        const {listDocs, scanGarden} = require("./parser.js");
+        const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");
         const api = require("./api.js");
         const {Dialog, showMessage, openTab} = require("siyuan");
         
@@ -2454,13 +2457,19 @@
             let pagerEl = null;
             let metricsEl = null;
             let infoEl = null;
+            let footEl = null;
+            let previewEl = null;
+            let scanBtn = null;
         
             let page = 1;
-            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情
+            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览
             let detailCard = null;
             let sampleCache = null;
             let lastModel = null;
             let resizeTimer = null;
+            /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
+            let pending = null;
+            let scanning = false;
         
             /* ---------- 数据来源 ---------- */
         
@@ -2483,13 +2492,22 @@
                 statusEl.replaceChildren();
                 if (source === "garden") {
                     statusEl.appendChild(h("span", "wf-badge wf-badge--ok", "园"));
+                    const fresh = freshCount(store.data.cards || {});
+                    const tail = fresh === list.length
+                        ? " · 全部待复习（都还是幼苗）"
+                        : (fresh ? " · " + fresh + " 棵待复习" : "");
                     statusEl.appendChild(h("span", "wf-status-text",
-                        (g ? g.name : "已选目录") + " · " + list.length + " 棵树"));
+                        (g ? g.name : "已选目录") + " · " + list.length + " 棵树" + tail));
                 } else {
                     statusEl.appendChild(h("span", "wf-badge wf-badge--warn", "示例"));
                     statusEl.appendChild(h("span", "wf-status-text",
-                        g ? ("已选「" + g.name + "」，解析器待规范 —— 当前显示 " + list.length + " 棵示例树")
-                            : ("解析器待规范 —— 当前显示 " + list.length + " 棵示例树")));
+                        g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
+                            : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
+                }
+                if (scanBtn) {
+                    scanBtn.disabled = scanning || !g;
+                    scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
+                    scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";
                 }
             };
         
@@ -2604,7 +2622,10 @@
                     metricsEl.appendChild(d);
                 });
                 if (!m.legible) {
-                    metricsEl.appendChild(h("span", "wf-metric wf-metric--warn", "树太密，已不可辨"));
+                    /* 两种「不可辨」要分开说：排得太密（该少放几棵），还是树本身还小（幼苗） */
+                    const auto = model.paging && model.paging.auto;
+                    metricsEl.appendChild(h("span", "wf-metric wf-metric--warn",
+                        auto && auto.relaxed ? "树还小（多为幼苗），冠宽未达成树标准" : "树太密，已不可辨"));
                 }
             };
         
@@ -2674,6 +2695,31 @@
                     infoEl.appendChild(r);
                 });
         
+                /* 解析出来的原文：种下之后才看得到（示例词表没有 text） */
+                const t = card.text || {};
+                const textRows = [];
+                if (t.ipa) {
+                    textRows.push(["音标", t.ipa]);
+                }
+                if (t.sense && t.sense.length) {
+                    textRows.push(["释义", t.sense.join("；")]);
+                }
+                if (t.memo) {
+                    textRows.push(["记忆", t.memo]);
+                }
+                if (t.collocation && t.collocation.length) {
+                    textRows.push(["搭配", t.collocation.slice(0, 4).join("；")]);
+                }
+                if (card.extra && card.extra.length) {
+                    textRows.push(["未识别", card.extra.map((e) => e.title).join("、")]);
+                }
+                textRows.forEach(([k, v]) => {
+                    const r = h("div", "wf-row wf-row--text");
+                    r.appendChild(h("span", "wf-row-k", k));
+                    r.appendChild(h("span", "wf-row-v", v));
+                    infoEl.appendChild(r);
+                });
+        
                 const actions = h("div", "wf-actions");
                 const back = h("button", "wf-btn", "返回林分");
                 back.type = "button";
@@ -2701,12 +2747,163 @@
                     return;
                 }
                 renderStatus();
+                const isPreview = mode === "preview" && pending;
+                previewEl.hidden = !isPreview;
+                stage.hidden = !!isPreview;
+                footEl.hidden = !!isPreview;
+                if (isPreview) {
+                    infoEl.hidden = true;
+                    renderPreview();
+                    return;
+                }
                 if (mode === "detail" && detailCard) {
                     renderDetail();
                 } else {
                     mode = "stand";
                     renderStand();
                 }
+            };
+        
+            /* ---------- 扫描预览 → 确认种下 ---------- */
+        
+            /**
+             * 扫一遍园目录，把解析结果停在 pending 里给用户看。
+             * 这一步**不写 store** —— 预览页上点「确认种下」才写。
+             */
+            const scan = async () => {
+                const g = store.data.garden;
+                if (!g) {
+                    showMessage("先选择园目录", 3000, "error");
+                    return;
+                }
+                if (scanning) {
+                    return;
+                }
+                scanning = true;
+                renderStatus();
+                try {
+                    const result = await scanGarden(g.notebook, g.path);
+                    pending = {
+                        garden: g,
+                        result,
+                        merged: mergeCards(store.data.cards, result.cards),
+                        at: Date.now(),
+                    };
+                    mode = "preview";
+                    detailCard = null;
+                } catch (e) {
+                    console.error("[word-forest] 扫描失败：", e);
+                    showMessage("扫描失败：" + e.message, 6000, "error");
+                } finally {
+                    scanning = false;
+                }
+                render();
+            };
+        
+            /** 用户点头：把预览里的结果写进插件状态并落盘。 */
+            const confirmPlant = async () => {
+                if (!pending) {
+                    return;
+                }
+                const {garden, result, merged} = pending;
+                const n = Object.keys(merged.cards).length;
+                store.data.cards = merged.cards;
+                store.data.garden = Object.assign({}, garden, {
+                    plantedAt: new Date().toISOString(),
+                    plantedCount: n,
+                    lastStats: result.stats,
+                });
+                try {
+                    await store.save();
+                } catch (e) {
+                    showMessage("保存失败：" + e.message, 6000, "error");
+                    return;
+                }
+                pending = null;
+                mode = "stand";
+                page = 1;
+                detailCard = null;
+                render();
+                showMessage("已种下 " + n + " 棵树（新增 " + merged.added.length
+                    + " · 形态有变 " + merged.updated.length + " · 移除 " + merged.removed.length + "）", 5000, "info");
+            };
+        
+            const cancelPreview = () => {
+                pending = null;
+                mode = "stand";
+                render();
+            };
+        
+            const renderPreview = () => {
+                const {garden, result, merged} = pending;
+                const stats = result.stats || {};
+                const total = Object.keys(merged.cards).length;
+                previewEl.replaceChildren();
+                previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));
+                previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));
+        
+                const gridOf = (rows) => {
+                    const grid = h("div", "wf-preview-grid");
+                    rows.forEach(([k, v]) => {
+                        const cell = h("div", "wf-preview-cell");
+                        cell.appendChild(h("span", "wf-preview-k", k));
+                        cell.appendChild(h("span", "wf-preview-v", String(v)));
+                        grid.appendChild(cell);
+                    });
+                    return grid;
+                };
+        
+                previewGroups(stats).forEach((g) => {
+                    const box = h("div", "wf-preview-group");
+                    box.appendChild(h("div", "wf-preview-gtitle", g.title));
+                    box.appendChild(gridOf(g.rows));
+                    if (g.note) {
+                        box.appendChild(h("div", "wf-preview-note", g.note));
+                    }
+                    previewEl.appendChild(box);
+                });
+        
+                /* 与已种下的卡合并的预演 —— 重扫不该丢复习进度 */
+                const have = Object.keys(store.data.cards || {}).length;
+                if (have) {
+                    const box = h("div", "wf-preview-group");
+                    box.appendChild(h("div", "wf-preview-gtitle", "与已种下的 " + have + " 棵合并"));
+                    box.appendChild(gridOf([
+                        ["新增", merged.added.length],
+                        ["形态有变", merged.updated.length],
+                        ["原样保留", merged.kept.length],
+                        ["移除", merged.removed.length],
+                    ]));
+                    box.appendChild(h("div", "wf-preview-note",
+                        "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；园里删掉的卡会移除。"));
+                    previewEl.appendChild(box);
+                }
+        
+                const sample = sampleOf(merged.cards, 6);
+                if (sample.length) {
+                    const box = h("div", "wf-preview-group");
+                    box.appendChild(h("div", "wf-preview-gtitle", "抽样看看认得对不对"));
+                    sample.forEach((s) => {
+                        const row = h("div", "wf-preview-sample");
+                        row.appendChild(h("span", "wf-preview-word", s.word));
+                        row.appendChild(h("span", "wf-preview-pos", s.pos));
+                        row.appendChild(h("span", "wf-preview-sense", [s.ipa, s.sense].filter(Boolean).join("  ")));
+                        box.appendChild(row);
+                    });
+                    previewEl.appendChild(box);
+                }
+        
+                const actions = h("div", "wf-actions");
+                const ok = h("button", "wf-btn wf-btn--primary", total > 0 ? "确认种下 " + total + " 棵" : "没有可种的词卡");
+                ok.type = "button";
+                ok.disabled = total <= 0;
+                ok.addEventListener("click", confirmPlant);
+                const cancel = h("button", "wf-btn", "取消");
+                cancel.type = "button";
+                cancel.addEventListener("click", cancelPreview);
+                actions.appendChild(ok);
+                actions.appendChild(cancel);
+                previewEl.appendChild(actions);
             };
         
             /* ---------- 选园目录 ---------- */
@@ -2756,10 +2953,11 @@
                         return;
                     }
                     dialog.destroy();
+                    pending = null;
                     page = 1;
                     mode = "stand";
                     render();
-                    showMessage("已选园目录：" + name, 3000, "info");
+                    showMessage("已选园目录：" + name + " —— 点「扫描预览」看解析结果，确认后种下", 4000, "info");
                 };
         
                 const drawMain = async () => {
@@ -2844,6 +3042,10 @@
                 pick.type = "button";
                 pick.addEventListener("click", openPicker);
                 actions.appendChild(pick);
+                scanBtn = h("button", "wf-btn wf-btn--primary", "扫描预览");
+                scanBtn.type = "button";
+                scanBtn.addEventListener("click", scan);
+                actions.appendChild(scanBtn);
                 head.appendChild(actions);
                 root.appendChild(head);
         
@@ -2866,12 +3068,16 @@
                 infoEl.hidden = true;
                 root.appendChild(infoEl);
         
-                const foot = h("div", "wf-foot");
+                previewEl = h("div", "wf-preview");
+                previewEl.hidden = true;
+                root.appendChild(previewEl);
+        
+                footEl = h("div", "wf-foot");
                 pagerEl = h("div", "wf-pager");
                 metricsEl = h("div", "wf-metrics");
-                foot.appendChild(pagerEl);
-                foot.appendChild(metricsEl);
-                root.appendChild(foot);
+                footEl.appendChild(pagerEl);
+                footEl.appendChild(metricsEl);
+                root.appendChild(footEl);
         
                 element.replaceChildren(root);
                 render();
@@ -2888,6 +3094,7 @@
         
             const destroy = () => {
                 clearTimeout(resizeTimer);
+                pending = null;
                 if (root && root.parentNode) {
                     root.parentNode.removeChild(root);
                 }
@@ -3765,6 +3972,217 @@
         };
     };
 
+    /* ==================== src/plant.js ==================== */
+    __mods["plant.js"] = function (module, exports, require) {
+        /**
+         * 种下：把一次扫描的结果并进插件状态。
+         *
+         * 纯函数模块 —— 不碰思源接口、不碰 DOM，Node 里能直接测。
+         * 面板只负责「扫描 → 预览 → 用户点头 → 调这里的 mergeCards() → 存盘」。
+         *
+         * 两条规矩：
+         *   · **预览不落盘**：扫描结果只停在面板的局部变量里，用户确认之前 store.data.cards 一个字节都不动。
+         *   · **重扫不丢记忆**：形态参数（词性 / 音节 / 词缀 / 语源 / 引用 …）一律用新解析的覆盖，
+         *     记忆状态（阶段 / 叶量 / 逾期 / 已摘果）保留旧值 —— 重新扫描不该把人刚复习出来的进度抹掉。
+         *     园里已经删掉的卡随之移除，不留幽灵树。
+         */
+        const {emptyCard} = require("./cards.js");
+        
+        /** 记忆状态字段：重扫时保留旧值。别的字段都属于「形态」，用新解析的覆盖。 */
+        const MEMORY_FIELDS = ["stage", "leafTier", "overdue", "pickedIdx"];
+        
+        /** 形态字段是否变了（记忆字段不算 —— 那些本来就要保留）。 */
+        const shapeChanged = (a, b) => {
+            const strip = (c) => {
+                const o = Object.assign({}, c);
+                MEMORY_FIELDS.forEach((f) => {
+                    delete o[f];
+                });
+                return JSON.stringify(o);
+            };
+            return strip(a) !== strip(b);
+        };
+        
+        /**
+         * 并入一次扫描结果。
+         *
+         * @param {Object} prev    现有的 文档 ID → Card（可为空对象）
+         * @param {Object} scanned 本次扫描解析出的 文档 ID → Card
+         * @returns {{cards: Object, added: string[], updated: string[], kept: string[], removed: string[]}}
+         */
+        const mergeCards = (prev, scanned) => {
+            const old = prev || {};
+            const fresh = scanned || {};
+            const cards = {};
+            const added = [];
+            const updated = [];
+            const kept = [];
+        
+            Object.keys(fresh).forEach((id) => {
+                const next = Object.assign({}, emptyCard(fresh[id].word, id), fresh[id]);
+                const before = old[id];
+                if (!before) {
+                    /* 新卡：记忆状态用默认值（发芽 / 零叶 / 无逾期）—— 解析器不给记忆状态，
+                       我们也绝不替用户编造复习记录。 */
+                    cards[id] = next;
+                    added.push(id);
+                    return;
+                }
+                MEMORY_FIELDS.forEach((f) => {
+                    if (before[f] !== undefined) {
+                        next[f] = Array.isArray(before[f]) ? before[f].slice() : before[f];
+                    }
+                });
+                cards[id] = next;
+                (shapeChanged(before, next) ? updated : kept).push(id);
+            });
+        
+            const removed = Object.keys(old).filter((id) => !(id in fresh));
+        
+            return {cards, added, updated, kept, removed};
+        };
+        
+        /**
+         * 把解析器的 stats 变成预览页要显示的分组。
+         *
+         * 只做「结构化」，不做「判断」—— 数字原样透传，面板照着画。
+         * 格式漂移（未知小节 / 包含匹配 / 内容救回 / 词性靠默认）单独成组，
+         * 因为它们正是「先预览再种下」要给人看的东西。
+         *
+         * @param {Object} stats extractGarden / scanGarden 返回的 stats
+         * @returns {Array<{key: string, title: string, rows: Array<[string, string|number]>, note?: string}>}
+         */
+        const previewGroups = (stats) => {
+            const s = stats || {};
+            const sk = s.skipped || {};
+            const links = s.links || {};
+            const byKind = links.byKind || {};
+            const groups = [];
+        
+            groups.push({
+                key: "cards",
+                title: "认出的词卡",
+                rows: [
+                    ["文档", s.docs || 0],
+                    ["词卡", s.cards || 0],
+                    ["单词", s.words || 0],
+                    ["短语", s.phrases || 0],
+                    ["专有名词", s.properNouns || 0],
+                ],
+            });
+        
+            const skipRows = [
+                ["分组文档", sk.group || 0],
+                ["中文占位卡", sk.cjk || 0],
+                ["重复标题", sk.duplicate || 0],
+                ["空标题", sk.empty || 0],
+            ].filter((r) => r[1] > 0);
+            if (skipRows.length) {
+                const dup = (s.duplicates || []).slice(0, 8).map((d) => d.title);
+                groups.push({
+                    key: "skipped",
+                    title: "跳过的文档",
+                    rows: skipRows,
+                    note: dup.length ? ("重复标题只保留第一张：" + dup.join("、") + ((s.duplicates || []).length > dup.length ? " …" : "")) : "",
+                });
+            }
+        
+            const linkRows = [
+                ["连边", links.total || 0],
+                ["撞不上标题的关系词", links.unresolved || 0],
+                ["被引用的卡", s.withRefs || 0],
+                ["引用总次数", s.totalRefs || 0],
+            ];
+            Object.keys(byKind).sort().forEach((k) => {
+                linkRows.push(["· " + k, byKind[k]]);
+            });
+            groups.push({key: "links", title: "关系与引用", rows: linkRows});
+        
+            const drift = [
+                ["未知小节", s.unknownSections || 0],
+                ["靠包含匹配的卡", s.looseHits || 0],
+                ["靠内容特征救回的卡", s.rescuedHits || 0],
+                ["词性只能靠默认的卡", s.noPos || 0],
+                ["没有标签的卡", s.noTag || 0],
+                ["带未识别小节的卡", s.cardsWithExtra || 0],
+            ].filter((r) => r[1] > 0);
+            if (drift.length) {
+                groups.push({
+                    key: "drift",
+                    title: "格式漂移",
+                    rows: drift,
+                    note: "这些卡照样种下；未识别的小节原样留在卡片里，不会丢。",
+                });
+            }
+        
+            const miss = Object.keys(s.fieldMissing || {})
+                .filter((f) => s.fieldMissing[f] > 0)
+                .sort((a, b) => s.fieldMissing[b] - s.fieldMissing[a])
+                .slice(0, 8)
+                .map((f) => [f, s.fieldMissing[f]]);
+            if (miss.length) {
+                groups.push({
+                    key: "missing",
+                    title: "缺栏位的卡（最多的几项）",
+                    rows: miss,
+                    note: "缺栏位只影响那几项形态参数，不影响种下。",
+                });
+            }
+        
+            return groups;
+        };
+        
+        /**
+         * 抽样：按字母序均匀取 n 张，给预览页「看看认出来的对不对」。
+         *
+         * @param {Object} cards 文档 ID → Card
+         * @param {number} n
+         * @returns {Array<{id: string, word: string, pos: string, ipa: string, sense: string}>}
+         */
+        const sampleOf = (cards, n) => {
+            const list = Object.keys(cards || {}).map((id) => cards[id]).sort((a, b) => {
+                const x = String(a.word).toLowerCase();
+                const y = String(b.word).toLowerCase();
+                return x < y ? -1 : x > y ? 1 : 0;
+            });
+            const want = Math.max(0, Math.min(list.length, n | 0));
+            const out = [];
+            for (let i = 0; i < want; i++) {
+                const c = list[Math.floor((i + 0.5) * list.length / want)];
+                const t = c.text || {};
+                const sense = Array.isArray(t.sense) ? t.sense.join("；") : (t.sense || "");
+                out.push({
+                    id: c.id,
+                    word: c.word,
+                    pos: c.pos,
+                    ipa: t.ipa || "",
+                    sense: sense.length > 60 ? sense.slice(0, 59) + "…" : sense,
+                });
+            }
+            return out;
+        };
+        
+        /** 记忆状态是否是「还没复习过」的默认值 —— 状态栏用它提示「这是一片幼苗」。 */
+        const isFresh = (card) => !card
+            || ((card.stage === "发芽" || !card.stage)
+                && (card.leafTier === "zero" || !card.leafTier)
+                && !(card.overdue > 0)
+                && !((card.pickedIdx || []).length));
+        
+        /** 整片园里有多少张卡还是默认记忆状态。 */
+        const freshCount = (cards) => Object.keys(cards || {})
+            .filter((id) => isFresh(cards[id])).length;
+        
+        module.exports = {
+            MEMORY_FIELDS,
+            mergeCards,
+            previewGroups,
+            sampleOf,
+            isFresh,
+            freshCount,
+        };
+    };
+
     /* ==================== src/stand.js ==================== */
     __mods["stand.js"] = function (module, exports, require) {
         /**
@@ -3787,19 +4205,56 @@
             GROUND, mix, dstr, ellipse, clamp, r2, aerialPrims, stageName,
         } = core;
         
-        /** 词卡 → 布局求解器要的 item（先按 scale=1 生成一次，量出冠宽 / 冠高）。 */
-        const itemsOf = (cards) => cards.map((card, i) => {
-            const p = Object.assign(cardToParams(card), {lod: "detail", withSoil: false, decor: false});
-            const t = generateTree(p);
-            const b = t.bounds;
-            return {
-                p, card, t, zone: "all",
-                cw: b.maxX - b.minX, ch: -b.minY,
-                vigor: 0.74 + 0.26 * clamp(p.growth, 0, 1),
-                idx: i,
-                bminX: b.minX, bmaxX: b.maxX, bminY: b.minY, bmaxY: b.maxY,
-            };
-        });
+        /**
+         * 量一棵树的「尺寸」：先按 scale=1 生成一次，量出冠宽 / 冠高，布局才有依据。
+         *
+         * 结果按词卡对象缓存（WeakMap）：自动分页要对**全部页**反复试每页树数，
+         * 不缓存就是几千次 generateTree —— 683 张卡的实测从几百毫秒降到几十毫秒。
+         *
+         * 缓存带指纹：词卡对象是同一个但字段被改了（改词缀、改阶段、摘了果），
+         * 指纹就变了，尺寸重新量 —— 否则「改一棵树只影响那棵树」会被缓存吃掉。
+         */
+        const dimsCache = new WeakMap();
+        
+        /** 参与形态 / 生长的字段（card.text 那些展示文本不影响树，不必进指纹）。 */
+        const SHAPE_FIELDS = [
+            "id", "word", "pos", "syl", "affix", "etym", "root", "phyl", "graft", "graftLeaf",
+            "refs", "pickedIdx", "fn", "fv", "fo", "stage", "leafTier", "overdue",
+        ];
+        const fingerprint = (card) => JSON.stringify(SHAPE_FIELDS.map((f) => card[f]));
+        
+        const dimsOf = (card) => {
+            const fp = fingerprint(card);
+            let d = dimsCache.get(card);
+            if (!d || d.fp !== fp) {
+                const p = Object.assign(cardToParams(card), {lod: "detail", withSoil: false, decor: false});
+                const t = generateTree(p);
+                const b = t.bounds;
+                d = {
+                    fp, p, t,
+                    cw: b.maxX - b.minX, ch: -b.minY,
+                    vigor: 0.74 + 0.26 * clamp(p.growth, 0, 1),
+                    bminX: b.minX, bmaxX: b.maxX, bminY: b.minY, bmaxY: b.maxY,
+                };
+                dimsCache.set(card, d);
+            }
+            return d;
+        };
+        
+        /**
+         * 词卡 → 布局求解器要的 item。
+         *
+         * 注意 `t`（生成好的树）是**共享**的：谁要改它的图元，先复制（见 buildStand 里的 cloneTree）。
+         */
+        const itemsOf = (cards) => cards.map((card, i) => Object.assign({}, dimsOf(card), {
+            card, zone: "all", idx: i,
+        }));
+        
+        /** 复制一棵树（图元数组另起一份），免得改图元时污染缓存里那棵。 */
+        const cloneTree = (t) => Object.assign({}, t, {prims: t.prims.slice()});
+        
+        /** layoutForest 的最大缩放（与 core 一致）—— 自适应阈值要用它估「自然冠宽」。 */
+        const MAX_SCALE = 1.7;
         
         /**
          * 自动每页树数：给定画布宽度，求「放几棵还能保持可辨」。
@@ -3807,6 +4262,14 @@
          * 做法与 core.autoPageSize 一致：二分试每页树数，用同一个求解器实测，
          * 测**全部页里最坏的一页**（每页的词不同，冠宽差异很大）。
          * 推算时用比验收更严的阈值 —— 不留余量会卡在边界上。
+         *
+         * 与原型唯一的差别是**按页的幼苗兜底**：
+         * 46px 是按成树量的经验值，可一片刚种下的幼苗天生就小 —— 实测 683 张新卡
+         * 即使放到最大缩放也只有 35px 冠宽，拿成树的尺子量幼苗，二分会一路退到
+         * 「每页 1 棵」，683 页根本没法看。
+         * 所以每一页各自定下限：整页树放到最大缩放**够得着**严格阈值就用严格阈值（成树页一步不让），
+         * 够不着才放宽到「该页自然冠宽 × 0.75」（且不低于 24px）。
+         * 遮挡与露出率不放松 —— 放宽的只是「树本身小」，不是「排得密」。
          */
         const solvePageSize = (cards, W, opt) => {
             opt = opt || {};
@@ -3814,10 +4277,17 @@
             const minVis = opt.minVis || 0.34;
             const maxOv = opt.maxOv || 0.45;
             const margin = opt.margin == null ? 0.03 : opt.margin;
-            const limCrown = minCrown + 2;
+            const N = cards.length;
+            const avgNat = N
+                ? cards.reduce((a, c) => {
+                    const d = dimsOf(c);
+                    return a + d.cw * d.vigor;
+                }, 0) / N
+                : 0;
+            const natural = avgNat * MAX_SCALE;       // 这批树放到最大缩放时，冠宽大概多少
+            const strict = minCrown + 2;
             const limVis = minVis + margin;
             const limOv = maxOv - margin;
-            const N = cards.length;
         
             const measure = (per) => {
                 const pages = Math.max(1, Math.ceil(N / per));
@@ -3825,6 +4295,7 @@
                 let worstVis = 1;
                 let worstOv = 0;
                 let ok = true;
+                let relaxed = false;
                 for (let pg = 1; pg <= pages; pg++) {
                     const items = itemsOf(cards.slice((pg - 1) * per, pg * per));
                     if (!items.length) {
@@ -3832,9 +4303,16 @@
                     }
                     const L = layoutForest(items, W, {order: "alpha"});
                     const crown = items.reduce((a, it) => a + it.cw * it.vigor * L.scale * (it.rowF || 1), 0) / items.length;
+                    /* 这一页的可辨下限：整页树放到最大缩放都够不着严格阈值（一片幼苗）才放宽，
+                       够得着就用严格阈值 —— 成树页一步都不让。 */
+                    const pageNat = items.reduce((a, it) => a + it.cw * it.vigor, 0) / items.length * MAX_SCALE;
+                    const limPage = pageNat >= strict ? strict : Math.max(24, pageNat * 0.75);
+                    if (limPage < strict) {
+                        relaxed = true;
+                    }
                     worstCrown = Math.min(worstCrown, crown);
                     worstVis = Math.min(worstVis, L.minVis);
-                    if (L.warn) {
+                    if (L.warn || crown < limPage) {
                         ok = false;
                     }
                     /* 同排重叠要实测，不能只看求解器的目标值。同排判定用 row，不用包围盒底边 */
@@ -3856,31 +4334,40 @@
                     }
                 }
                 return {
-                    per, pages, worstCrown, worstVis, worstOv,
-                    ok: ok && worstCrown >= limCrown && worstVis >= limVis && worstOv <= limOv,
+                    per, pages, worstCrown, worstVis, worstOv, relaxed,
+                    ok: ok && worstVis >= limVis && worstOv <= limOv,
                 };
             };
         
             /* per 越大冠宽越小，单调，可以二分 */
-            let lo = 1;
-            let hi = Math.min(N, 60);
-            let best = 1;
-            let info = null;
-            while (lo <= hi) {
-                const mid = (lo + hi) >> 1;
-                const r = measure(mid);
-                if (r.ok) {
-                    best = mid;
-                    info = r;
-                    lo = mid + 1;
-                } else {
-                    hi = mid - 1;
+            const search = () => {
+                let lo = 1;
+                let hi = Math.min(N, 60);
+                let best = 1;
+                let info = null;
+                while (lo <= hi) {
+                    const mid = (lo + hi) >> 1;
+                    const r = measure(mid);
+                    if (r.ok) {
+                        best = mid;
+                        info = r;
+                        lo = mid + 1;
+                    } else {
+                        hi = mid - 1;
+                    }
                 }
-            }
-            if (!info) {
-                info = measure(best);
-            }
-            return {per: best, crown: info.worstCrown, pages: Math.max(1, Math.ceil(N / best))};
+                if (!info) {
+                    info = measure(best);
+                }
+                return {best, info};
+            };
+        
+            const {best, info} = search();
+        
+            return {
+                per: best, crown: info.worstCrown, pages: Math.max(1, Math.ceil(N / best)),
+                relaxed: info.relaxed, natural, strict,
+            };
         };
         
         /**
@@ -3944,7 +4431,8 @@
             const akF = opt.aerial === false ? 0 : clamp(opt.aerialK == null ? 1 : +opt.aerialK, 0, 2) * 0.75;
             items.forEach((it) => {
                 const lod = (opt.lod !== false && it.scale * 100 < 80) ? "garden" : "detail";
-                const t = lod === "detail" ? it.t : generateTree(Object.assign({}, it.p, {lod}));
+                /* 缓存里的树是共享的：要么复制一份再改图元，要么按 LOD 重新生成 */
+                const t = lod === "detail" ? cloneTree(it.t) : generateTree(Object.assign({}, it.p, {lod}));
                 t.prims.unshift({k: "shadow", z: 1, f: "rgba(0,0,0,0.10)", d: dstr(ellipse(0, 2, 22, 4.5))});
                 /* 空气透视由「颜色」承担：远排更亮更灰更冷，不用半透明（半透明会把树糊成一片） */
                 const dp = L.R > 1 ? 1 - it.row / (L.R - 1) : 0;
