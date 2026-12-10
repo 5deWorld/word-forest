@@ -2408,12 +2408,14 @@
     /* ==================== src/panel.js ==================== */
     __mods["panel.js"] = function (module, exports, require) {
         /**
-         * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情。
+         * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情 + 浇水复习。
          *
          * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；
-         * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态。
+         * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态 —— 除了浇水复习那一条路，
+         * 而那条路只调 srs.applyReview()，调度规则不在面板里另写一份。
          *
          * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。
+         * 里程碑二（浇水复习）：详情页点「浇水」→ 出题（认识 / 回忆）→ 答对才让树变化。
          *
          * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前
          * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
@@ -2423,6 +2425,7 @@
         const {sampleCards, cardToParams} = require("./cards.js");
         const {listDocs, scanGarden} = require("./parser.js");
         const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");
+        const srs = require("./srs.js");
         const api = require("./api.js");
         const {Dialog, showMessage, openTab} = require("siyuan");
         
@@ -2446,6 +2449,8 @@
         const createPanel = (ctx) => {
             const store = ctx.store;
             const app = ctx.app;
+            /** 「今天」由外部注入（测试用），默认取本机日期。调度只看日期，不看时刻。 */
+            const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());
         
             let root = null;
             let stage = null;
@@ -2462,7 +2467,7 @@
             let scanBtn = null;
         
             let page = 1;
-            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览
+            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习
             let detailCard = null;
             let sampleCache = null;
             let lastModel = null;
@@ -2470,6 +2475,8 @@
             /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
             let pending = null;
             let scanning = false;
+            /** 复习卡状态：{cardId, quiz, revealed, picked, result}。提交答案前不碰 store。 */
+            let review = null;
         
             /* ---------- 数据来源 ---------- */
         
@@ -2483,6 +2490,9 @@
                 }
                 return {list: sampleCache, source: "sample"};
             };
+        
+            /** 按 ID 取当前那份卡（复习会换掉对象，所以每次都重新取，别缓存引用）。 */
+            const cardById = (id) => cards().list.find((c) => c.id === id);
         
             /* ---------- 渲染：状态栏 ---------- */
         
@@ -2653,19 +2663,53 @@
             /* ---------- 渲染：单树详情 ---------- */
         
             const openDetail = (cardId) => {
-                const {list} = cards();
-                const card = list.find((c) => c.id === cardId);
+                const card = cardById(cardId);
                 if (!card) {
                     return;
                 }
                 mode = "detail";
                 detailCard = card;
+                review = null;
                 render();
             };
         
-            const renderDetail = () => {
-                const card = detailCard;
-                const model = core.viewDetail(cardToParams(card));
+            /**
+             * 把一棵树画进画布。
+             *
+             * 详情页按**这棵树的实际包围盒**排版，不用 core.viewDetail 的固定画布。
+             *
+             * 原型的 viewDetail 是给成树设计的：画布恒为 560×600，树固定摆在 y=520（画布底部）、
+             * 放大 4.4 倍。可刚种下的幼苗只有二十几个单位高，放大后仍缩在画布最下面那一条；
+             * 面板高度有限，.wf-stage 又是 flex 项会被压缩并裁掉溢出部分 —— 结果就是「点进去一片空白」。
+             * 所以这里自己量：画布宽取面板实际宽度，缩放让树高不超过上限、冠宽不超画布，
+             * 树垂直居中，幼苗和成树都能完整显示。
+             */
+            const drawTree = (card) => {
+                const tree = core.generateTree(Object.assign(cardToParams(card), {lod: "detail", withSoil: true}));
+                const b = tree.bounds;
+                const W = Math.max(320, Math.round(stage.clientWidth || 560));
+                const PAD_X = 24;
+                const PAD_Y = 20;
+                const MAX_H = 420;
+                const natW = Math.max(1, b.maxX - b.minX);
+                const natH = Math.max(1, b.maxY - b.minY);
+                const scale = Math.min((W - PAD_X * 2) / natW, MAX_H / natH);
+                const H = Math.round(natH * scale + PAD_Y * 2);
+                const model = {
+                    w: W,
+                    h: H,
+                    trees: [Object.assign(tree, {
+                        x: W / 2 - (b.minX + b.maxX) / 2 * scale,
+                        y: PAD_Y - b.minY * scale,
+                        scale,
+                        opacity: 1,
+                        id: "t0",
+                        info: {word: card.word, stage: card.stage, cardId: card.id},
+                    })],
+                    labels: [],
+                    hotspots: [],
+                    single: true,
+                };
                 canvas.replaceChildren(core.buildSVG(model, {merge: false}));
                 hotLayer.replaceChildren();
                 labelLayer.replaceChildren();
@@ -2673,9 +2717,32 @@
                 stage.classList.remove("wf-dim");
                 pagerEl.hidden = true;
                 metricsEl.replaceChildren();
+            };
+        
+            /** 浇水状态的人话（不暴露天数 —— 方案 §6.1）。 */
+            const waterStateText = (card) => {
+                const st = srs.dueState(card, today());
+                if (st === "new") {
+                    return "今天可以浇（还没复习过）";
+                }
+                if (st === "due") {
+                    return "今天可以浇";
+                }
+                if (st === "today") {
+                    return "今天已经浇过 —— 再练不会让树长高（防刷：同日重复不改变调度）";
+                }
+                return "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变";
+            };
+        
+            const renderDetail = () => {
+                const card = cardById(detailCard.id) || detailCard;
+                detailCard = card;
+        
+                drawTree(card);
         
                 infoEl.replaceChildren();
                 infoEl.hidden = false;
+                const rec = srs.srsOf(card);
                 const rows = [
                     ["词形", card.word],
                     ["词性", card.pos],
@@ -2687,6 +2754,10 @@
                     ["词根", card.root || "—"],
                     ["语源", card.etym || "—"],
                     ["词缀", card.affix || "—"],
+                    ["复习", rec.reps + rec.lapses > 0
+                        ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")
+                        : "还没复习过"],
+                    ["浇水", waterStateText(card)],
                 ];
                 rows.forEach(([k, v]) => {
                     const r = h("div", "wf-row");
@@ -2726,9 +2797,21 @@
                 back.addEventListener("click", () => {
                     mode = "stand";
                     detailCard = null;
+                    review = null;
                     render();
                 });
                 actions.appendChild(back);
+        
+                /* 浇水 = 复习（方案 §16 MVP 第 4 条）。示例词表不是用户的词，不让浇。 */
+                const own = cards().source === "garden";
+                const st = srs.dueState(card, today());
+                const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");
+                water.type = "button";
+                water.disabled = !own;
+                water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";
+                water.addEventListener("click", () => startReview(card));
+                actions.appendChild(water);
+        
                 if (DOC_ID_RE.test(card.id)) {
                     const open = h("button", "wf-btn", "打开词卡文档");
                     open.type = "button";
@@ -2738,6 +2821,187 @@
                     actions.appendChild(open);
                 }
                 infoEl.appendChild(actions);
+            };
+        
+            /* ---------- 浇水复习 ---------- */
+        
+            /**
+             * 出题。**提交答案之前不碰 store** —— 题只是摆在面板上。
+             * 出不了题（没有释义栏 / 园里没有别的词当干扰项）就明说，不编题。
+             */
+            const startReview = (card) => {
+                const quiz = srs.buildQuiz(card, store.data.cards || {}, today());
+                if (!quiz.ok) {
+                    showMessage(quiz.reason === "noSense"
+                        ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"
+                        : "园里没有别的词可以当干扰项，先多种几棵再来", 5000, "error");
+                    return;
+                }
+                review = {cardId: card.id, quiz, revealed: false, picked: null, result: null};
+                mode = "review";
+                render();
+            };
+        
+            /** 提交答案：结算 → 写回插件状态 → 落盘。调度规则全在 srs.applyReview() 里。 */
+            const submitReview = async (rating) => {
+                if (!review || review.result) {
+                    return;
+                }
+                const card = cardById(review.cardId);
+                if (!card) {
+                    review = null;
+                    mode = "stand";
+                    render();
+                    return;
+                }
+                const out = srs.applyReview(card, rating, today());
+                if (out.effective) {
+                    store.data.cards[card.id] = out.card;
+                    store.data.ledger = store.data.ledger || {water: 0, fert: 0, fruits: []};
+                    store.data.ledger.water = (store.data.ledger.water | 0) + 1;
+                    try {
+                        await store.save();
+                    } catch (e) {
+                        showMessage("保存失败：" + e.message, 6000, "error");
+                    }
+                }
+                review.result = out;
+                review.picked = rating;
+                render();
+            };
+        
+            const renderReview = () => {
+                const card = cardById(review.cardId);
+                if (!card) {
+                    review = null;
+                    mode = "stand";
+                    renderStand();
+                    return;
+                }
+                /* 树上不显示词形；回忆题翻面前也不显示 —— 面板上的词形一律不画 */
+                drawTree(card);
+        
+                const q = review.quiz;
+                infoEl.replaceChildren();
+                infoEl.hidden = false;
+        
+                const box = h("div", "wf-quiz");
+                box.appendChild(h("div", "wf-quiz-title", "浇水 · " + q.type));
+                box.appendChild(h("div", "wf-quiz-note", "答对才让树变化。"));
+        
+                if (review.result) {
+                    const out = review.result;
+                    const eff = out.effects;
+                    box.appendChild(h("div", "wf-quiz-prompt", q.type === "认识" ? q.word : q.prompt));
+                    if (q.type === "认识") {
+                        box.appendChild(h("div", "wf-quiz-answer", "释义：" + q.answer));
+                    } else {
+                        box.appendChild(h("div", "wf-quiz-answer", "词形：" + q.word + (q.ipa ? "  " + q.ipa : "")));
+                    }
+                    const right = review.picked >= srs.RATE.HAZY;
+                    box.appendChild(h("div", "wf-quiz-result" + (right ? " wf-quiz-result--ok" : " wf-quiz-result--bad"),
+                        resultText(out)));
+                    const actions = h("div", "wf-actions");
+                    const again = h("button", "wf-btn wf-btn--primary", "看看这棵树");
+                    again.type = "button";
+                    again.addEventListener("click", () => {
+                        const id = review.cardId;
+                        review = null;
+                        mode = "detail";
+                        detailCard = cardById(id);
+                        render();
+                    });
+                    actions.appendChild(again);
+                    const toStand = h("button", "wf-btn", "返回林分");
+                    toStand.type = "button";
+                    toStand.addEventListener("click", () => {
+                        review = null;
+                        mode = "stand";
+                        detailCard = null;
+                        render();
+                    });
+                    actions.appendChild(toStand);
+                    box.appendChild(actions);
+                    infoEl.appendChild(box);
+                    return;
+                }
+        
+                if (q.type === "认识") {
+                    box.appendChild(h("div", "wf-quiz-word", q.word));
+                    if (q.pos) {
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
+                    }
+                    const list = h("div", "wf-quiz-options");
+                    q.options.forEach((opt) => {
+                        const b = h("button", "wf-quiz-opt", opt.text);
+                        b.type = "button";
+                        b.addEventListener("click", () => submitReview(opt.correct ? srs.RATE.GOOD : srs.RATE.LOST));
+                        list.appendChild(b);
+                    });
+                    box.appendChild(list);
+                } else {
+                    box.appendChild(h("div", "wf-quiz-prompt", q.prompt));
+                    if (q.pos) {
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
+                    }
+                    if (!review.revealed) {
+                        const flip = h("button", "wf-btn wf-btn--primary", "翻面");
+                        flip.type = "button";
+                        flip.addEventListener("click", () => {
+                            review.revealed = true;
+                            render();
+                        });
+                        const bar = h("div", "wf-actions");
+                        bar.appendChild(flip);
+                        box.appendChild(bar);
+                    } else {
+                        box.appendChild(h("div", "wf-quiz-word", q.word));
+                        if (q.ipa) {
+                            box.appendChild(h("div", "wf-quiz-sub", q.ipa));
+                        }
+                        const bar = h("div", "wf-actions");
+                        [[srs.RATE.GOOD, "记得"], [srs.RATE.HAZY, "模糊"], [srs.RATE.LOST, "忘了"]].forEach(([rate, label]) => {
+                            const b = h("button", "wf-btn", label);
+                            b.type = "button";
+                            b.addEventListener("click", () => submitReview(rate));
+                            bar.appendChild(b);
+                        });
+                        box.appendChild(bar);
+                    }
+                }
+        
+                const quit = h("div", "wf-actions");
+                const cancel = h("button", "wf-btn", "不浇了");
+                cancel.type = "button";
+                cancel.addEventListener("click", () => {
+                    const id = review.cardId;
+                    review = null;
+                    mode = "detail";
+                    detailCard = cardById(id);
+                    render();
+                });
+                quit.appendChild(cancel);
+                box.appendChild(quit);
+        
+                infoEl.appendChild(box);
+            };
+        
+            /** 结算结果的人话。不暴露天数（§6.1），只说阶段 / 叶量怎么变。 */
+            const resultText = (out) => {
+                if (!out.effective) {
+                    return out.reason === "today"
+                        ? "今天已经浇过这棵树了 —— 再练不会让它长高（同日重复复习不改变调度）。"
+                        : "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变。";
+                }
+                const e = out.effects;
+                if (e.rating < srs.RATE.HAZY) {
+                    return "没记住 —— 掉了几片叶（" + e.leafFrom + " → " + e.leafTo + "），明天再来。";
+                }
+                if (e.direction === "up") {
+                    return "答对了 —— 这棵树长了一点（" + e.stageFrom + " → " + e.stageTo
+                        + "，叶量 " + e.leafFrom + " → " + e.leafTo + "）。";
+                }
+                return "答对了 —— 记下了，间隔拉长后下次再浇（阶段 " + e.stageFrom + "，叶量 " + e.leafFrom + "）。";
             };
         
             /* ---------- 总渲染 ---------- */
@@ -2754,6 +3018,10 @@
                 if (isPreview) {
                     infoEl.hidden = true;
                     renderPreview();
+                    return;
+                }
+                if (mode === "review" && review) {
+                    renderReview();
                     return;
                 }
                 if (mode === "detail" && detailCard) {
@@ -2791,6 +3059,7 @@
                     };
                     mode = "preview";
                     detailCard = null;
+                    review = null;
                 } catch (e) {
                     console.error("[word-forest] 扫描失败：", e);
                     showMessage("扫描失败：" + e.message, 6000, "error");
@@ -2820,6 +3089,7 @@
                     return;
                 }
                 pending = null;
+                review = null;
                 mode = "stand";
                 page = 1;
                 detailCard = null;
@@ -2830,6 +3100,7 @@
         
             const cancelPreview = () => {
                 pending = null;
+                review = null;
                 mode = "stand";
                 render();
             };
@@ -3095,6 +3366,7 @@
             const destroy = () => {
                 clearTimeout(resizeTimer);
                 pending = null;
+                review = null;
                 if (root && root.parentNode) {
                     root.parentNode.removeChild(root);
                 }
@@ -3987,9 +4259,10 @@
          *     园里已经删掉的卡随之移除，不留幽灵树。
          */
         const {emptyCard} = require("./cards.js");
+        const {newSrs} = require("./srs.js");
         
         /** 记忆状态字段：重扫时保留旧值。别的字段都属于「形态」，用新解析的覆盖。 */
-        const MEMORY_FIELDS = ["stage", "leafTier", "overdue", "pickedIdx"];
+        const MEMORY_FIELDS = ["stage", "leafTier", "overdue", "pickedIdx", "srs"];
         
         /** 形态字段是否变了（记忆字段不算 —— 那些本来就要保留）。 */
         const shapeChanged = (a, b) => {
@@ -4022,8 +4295,9 @@
                 const next = Object.assign({}, emptyCard(fresh[id].word, id), fresh[id]);
                 const before = old[id];
                 if (!before) {
-                    /* 新卡：记忆状态用默认值（发芽 / 零叶 / 无逾期）—— 解析器不给记忆状态，
+                    /* 新卡：记忆状态用默认值（发芽 / 零叶 / 无逾期 / 空复习记录）—— 解析器不给记忆状态，
                        我们也绝不替用户编造复习记录。 */
+                    next.srs = newSrs();
                     cards[id] = next;
                     added.push(id);
                     return;
@@ -4033,6 +4307,9 @@
                         next[f] = Array.isArray(before[f]) ? before[f].slice() : before[f];
                     }
                 });
+                if (!next.srs) {
+                    next.srs = newSrs();
+                }
                 cards[id] = next;
                 (shapeChanged(before, next) ? updated : kept).push(id);
             });
@@ -4167,7 +4444,8 @@
             || ((card.stage === "发芽" || !card.stage)
                 && (card.leafTier === "zero" || !card.leafTier)
                 && !(card.overdue > 0)
-                && !((card.pickedIdx || []).length));
+                && !((card.pickedIdx || []).length)
+                && !((card.srs && card.srs.reps) || 0));
         
         /** 整片园里有多少张卡还是默认记忆状态。 */
         const freshCount = (cards) => Object.keys(cards || {})
@@ -4180,6 +4458,398 @@
             sampleOf,
             isFresh,
             freshCount,
+        };
+    };
+
+    /* ==================== src/srs.js ==================== */
+    __mods["srs.js"] = function (module, exports, require) {
+        /**
+         * 复习调度（方案 §5）+ 出题（§10，MVP 只做「认识」与「回忆」）。
+         *
+         * 纯函数：不碰思源接口、不碰 DOM、不碰时间 —— 「今天」由调用方传进来，
+         * 所以 Node 里能直接测，同一天同一张卡出的题也完全可复现。
+         *
+         * 两条写死的规矩（§5.3 防刷）：
+         *   · **同日重复复习不改变调度状态**；
+         *   · **提前复习（未到期就点）不缩短成材所需的间隔**。
+         * 合起来就是：**只有「到期、且今天还没浇过」的复习才会让树变化**。
+         * 其余情况照样可以练（题照出），但树一动不动，界面上会明说为什么。
+         *
+         * 阶段与叶量由 S 推导（§5.1：S 驱动叶片数量 / 生长阶段），不是「点一次长一点」。
+         * §9.14 表里浇水「生长 +0.05、叶量 +0.10」是原型为了立刻看到变化的演示数值；
+         * 正式实现按 S 走 —— S 由间隔决定，不由次数决定（§5.2），答错回落（掉叶子的数学来源）。
+         *
+         * 界面不暴露天数（§6.1）：这里算天数，但面板只显示阶段名与「今天能不能浇」。
+         */
+        const DAY_MS = 86400000;
+        
+        /** 复习记录：一张卡一份。空 = 从没复习过。 */
+        const newSrs = () => ({
+            /** 稳定性 S：这段记忆能维持多少天 */
+            s: 0,
+            /** 成功复习次数（答对 / 模糊都算成功） */
+            reps: 0,
+            /** 答错次数 */
+            lapses: 0,
+            /** 上次**改变调度状态**的复习日期 YYYY-MM-DD；空 = 从没复习过 */
+            last: "",
+            /** 下次到期日期 YYYY-MM-DD；空 = 立即可浇 */
+            due: "",
+        });
+        
+        /** 取复习记录（没有就当空的）—— 参数可以是词卡，也可以直接是 srs 对象。 */
+        const srsOf = (x) => Object.assign(newSrs(), (x && x.srs) || (x && x.reps !== undefined ? x : null) || {});
+        
+        /* ---------- 日期 ---------- */
+        
+        const pad2 = (n) => (n < 10 ? "0" + n : "" + n);
+        
+        /** 本地日期 → YYYY-MM-DD。 */
+        const todayStr = (d) => {
+            const x = d instanceof Date ? d : new Date();
+            return x.getFullYear() + "-" + pad2(x.getMonth() + 1) + "-" + pad2(x.getDate());
+        };
+        
+        const parseDay = (str) => {
+            const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(str || ""));
+            return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) : NaN;
+        };
+        
+        /** to − from，单位天（to 更晚为正）。格式不对按 0 算。 */
+        const daysBetween = (from, to) => {
+            const a = parseDay(from);
+            const b = parseDay(to);
+            return (isNaN(a) || isNaN(b)) ? 0 : Math.round((b - a) / DAY_MS);
+        };
+        
+        const addDays = (day, n) => {
+            const t = parseDay(day);
+            if (isNaN(t)) {
+                return "";
+            }
+            const d = new Date(t + n * DAY_MS);
+            return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate());
+        };
+        
+        /* ---------- 能不能浇 ---------- */
+        
+        /**
+         * 这张卡今天处于什么状态：
+         *   new   从没复习过 —— 立即可浇
+         *   due   到期了，今天可以浇
+         *   today 今天已经浇过 —— 再练不改变调度（§5.3.1）
+         *   early 还没到期 —— 提前复习不缩短间隔（§5.3.2）
+         */
+        const dueState = (x, today) => {
+            const r = srsOf(x);
+            if (!r.last) {
+                return "new";
+            }
+            if (r.last === today) {
+                return "today";
+            }
+            if (r.due && daysBetween(today, r.due) > 0) {
+                return "early";
+            }
+            return "due";
+        };
+        
+        /** 能让树变化的复习：到期（或从没复习过）且今天还没浇过。 */
+        const isEffective = (x, today) => {
+            const st = dueState(x, today);
+            return st === "new" || st === "due";
+        };
+        
+        /* ---------- S → 阶段 / 叶量 ---------- */
+        
+        /*
+         * 阶段阈值对齐 §6.1 的「学会 / 掌握」：S ≥ 7 学会（小树），S ≥ 30 掌握。
+         * 方案里真正的「成材」要 S ≥ 120 且过验收三 —— MVP 没有验收门（§16 先不做），
+         * 这里先让 S ≥ 30 落到「成材」这一档，好让阶段看得出推进；
+         * 验收门落地后应改为**验收驱动**，阶段不再由 S 自动升。
+         */
+        const STAGE_SAPLING = 7;
+        const STAGE_MASTERED = 30;
+        
+        const stageOf = (x) => {
+            const r = srsOf(x);
+            if (!r.reps) {
+                return "发芽";
+            }
+            if (r.s < STAGE_SAPLING) {
+                return "幼苗";
+            }
+            if (r.s < STAGE_MASTERED) {
+                return "小树";
+            }
+            return "成材";
+        };
+        
+        const leafTierOf = (x) => {
+            const r = srsOf(x);
+            if (!r.reps) {
+                return "zero";
+            }
+            if (r.s < 3) {
+                return "sparse";
+            }
+            if (r.s < STAGE_SAPLING) {
+                return "normal";
+            }
+            if (r.s < STAGE_MASTERED) {
+                return "dense";
+            }
+            return "full";
+        };
+        
+        /* ---------- 结算一次复习 ---------- */
+        
+        /** 阶段 / 叶量的先后顺序：用来判断一次复习让树「长了」还是「掉了」。 */
+        const STAGE_ORDER = {发芽: 0, 幼苗: 1, 小树: 2, 成材: 3};
+        const LEAF_ORDER = {zero: 0, sparse: 1, normal: 2, dense: 3, full: 4};
+        
+        /** 自评三档：记得 / 模糊 / 忘了。认识题只有对（3）错（1）。 */
+        const RATE = {GOOD: 3, HAZY: 2, LOST: 1};
+        
+        /*
+         * S 的增长（§5.2）：只在成功复习时增长、边际递减 —— 1 → 3 → 7 → 16 → 36 → 80 …，
+         * 对齐方案里「前几次几乎不动（1 → 3 → 7 → 15），后期才涨得飞快（60 → 120 → 240）」的形状；
+         * 答错回落（60 → 30），这是「答错掉叶子」的数学来源；模糊介于两者之间。
+         */
+        const growS = (s, rating) => {
+            if (rating === RATE.GOOD) {
+                return Math.round(s * 2.2 + 0.8);
+            }
+            if (rating === RATE.HAZY) {
+                return Math.round(s * 1.5);
+            }
+            return Math.max(1, Math.round(s * 0.5));
+        };
+        
+        /** 浇水缓解枯萎的量（§9.14：枯萎 −0.25）。 */
+        const WITHER_RELIEF = 0.25;
+        
+        /**
+         * 结算一次复习。**不改传入的 card**，返回新的 card。
+         *
+         * @param {Object} card   词卡
+         * @param {number} rating RATE.GOOD / HAZY / LOST
+         * @param {string} today  YYYY-MM-DD
+         * @returns {{card: Object, srs: Object, effective: boolean, reason: string, effects: Object|null}}
+         *   effective=false 时 card 原样返回（今天已浇过 / 还没到期），effects 为 null。
+         */
+        const applyReview = (card, rating, today) => {
+            const prev = srsOf(card);
+            const state = dueState(prev, today);
+            if (state === "today" || state === "early") {
+                return {card, srs: prev, effective: false, reason: state, effects: null};
+            }
+        
+            const next = Object.assign({}, prev);
+            next.last = today;
+            if (rating >= RATE.HAZY) {
+                next.reps = prev.reps + 1;
+                next.s = prev.reps === 0 ? 1 : Math.max(1, growS(prev.s, rating));
+                next.due = addDays(today, Math.max(1, next.s));
+            } else {
+                /* 答错：S 回落（没成功过就还是 0），明天再来 —— 惩罚要软，不扣别的 */
+                next.lapses = prev.lapses + 1;
+                next.s = prev.reps === 0 ? 0 : Math.max(1, growS(prev.s, rating));
+                next.due = addDays(today, 1);
+            }
+        
+            const overdueFrom = +card.overdue || 0;
+            const overdueTo = Math.max(0, overdueFrom - WITHER_RELIEF);
+            const stageFrom = stageOf(prev);
+            const leafFrom = leafTierOf(prev);
+            const nextCard = Object.assign({}, card, {
+                srs: next,
+                stage: stageOf(next),
+                leafTier: leafTierOf(next),
+                overdue: overdueTo,
+            });
+            const up = STAGE_ORDER[nextCard.stage] > STAGE_ORDER[stageFrom]
+                || LEAF_ORDER[nextCard.leafTier] > LEAF_ORDER[leafFrom];
+            const down = STAGE_ORDER[nextCard.stage] < STAGE_ORDER[stageFrom]
+                || LEAF_ORDER[nextCard.leafTier] < LEAF_ORDER[leafFrom];
+        
+            return {
+                card: nextCard,
+                srs: next,
+                effective: true,
+                reason: "ok",
+                effects: {
+                    rating,
+                    sFrom: prev.s,
+                    sTo: next.s,
+                    stageFrom,
+                    stageTo: nextCard.stage,
+                    leafFrom,
+                    leafTo: nextCard.leafTier,
+                    overdueFrom,
+                    overdueTo,
+                    /* 形态有没有变、往哪边变 —— 面板据此说「长了一点」还是「掉了几片叶」 */
+                    changed: up || down,
+                    direction: up ? "up" : (down ? "down" : "same"),
+                },
+            };
+        };
+        
+        /* ---------- 出题 ---------- */
+        
+        const TYPE_RECOGNIZE = "认识";
+        const TYPE_RECALL = "回忆";
+        
+        /** S ≥ 7 天才考回忆（§10 题型表）。 */
+        const RECALL_AT = 7;
+        
+        const joinLines = (v) => {
+            if (Array.isArray(v)) {
+                return v.filter(Boolean).join("；");
+            }
+            return v ? String(v) : "";
+        };
+        
+        /** 这张卡的释义：解释栏优先，其次英英释义（§10 提示藤降级链的最低一档）。 */
+        const senseOf = (card) => {
+            const t = (card && card.text) || {};
+            return (joinLines(t.sense) || joinLines(t.en) || "").trim();
+        };
+        
+        const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+        const normText = (s) => String(s).replace(/\s+/g, "");
+        
+        /** 确定性随机：同一个种子 → 同一串数。题目顺序因此可复现，测试也好写。 */
+        const hash32 = (str) => {
+            let x = 2166136261;
+            for (let i = 0; i < str.length; i++) {
+                x ^= str.charCodeAt(i);
+                x = Math.imul(x, 16777619);
+            }
+            return x >>> 0;
+        };
+        
+        const rngOf = (seedStr) => {
+            let a = hash32(seedStr) || 0x9e3779b9;
+            return () => {
+                a ^= a << 13;
+                a >>>= 0;
+                a ^= a >>> 17;
+                a ^= a << 5;
+                a >>>= 0;
+                return a / 4294967296;
+            };
+        };
+        
+        const shuffle = (list, rnd) => {
+            const out = list.slice();
+            for (let i = out.length - 1; i > 0; i--) {
+                const j = Math.floor(rnd() * (i + 1));
+                const tmp = out[i];
+                out[i] = out[j];
+                out[j] = tmp;
+            }
+            return out;
+        };
+        
+        /** 这张卡该出哪种题。 */
+        const pickType = (card) => (srsOf(card).s >= RECALL_AT ? TYPE_RECALL : TYPE_RECOGNIZE);
+        
+        /**
+         * 给一张卡出题。
+         *
+         * @param {Object} card     词卡
+         * @param {Object} allCards 文档 ID → Card（干扰项要从用户自己的词里取）
+         * @param {string} today    YYYY-MM-DD（只用来做随机种子，保证同一天题目稳定）
+         * @returns {{ok: boolean, reason?: string, type?: string, ...}}
+         *   ok=false 时 reason 是 noSense（没有释义栏，出不了题）或 noDistractor（园里没有别的词可当干扰项）。
+         *   认识题：{type, word, pos, options: [{text, correct, from}], answer}
+         *   回忆题：{type, word, pos, prompt, ipa}（翻面自评，见 §10）
+         */
+        const buildQuiz = (card, allCards, today) => {
+            const answer = senseOf(card);
+            if (!answer) {
+                return {ok: false, reason: "noSense"};
+            }
+            const type = pickType(card);
+            const t = (card && card.text) || {};
+            if (type === TYPE_RECALL) {
+                return {
+                    ok: true,
+                    type,
+                    word: card.word,
+                    pos: card.pos,
+                    prompt: answer,
+                    ipa: t.ipa || "",
+                };
+            }
+        
+            /* 认识题：四选一。干扰项取自用户自己的近义词 / 反义词（§10），不够再按同词性、任意词补 */
+            const pool = allCards || {};
+            const ids = Object.keys(pool).sort();
+            const ordered = [];
+            const push = (id) => {
+                if (id && pool[id] && id !== card.id && ordered.indexOf(id) < 0) {
+                    ordered.push(id);
+                }
+            };
+            const links = (card && card.links) || [];
+            links.filter((l) => l && (l.kind === "syn" || l.kind === "ant")).forEach((l) => push(l.to));
+            links.forEach((l) => push(l && l.to));
+            ids.filter((id) => pool[id].pos === card.pos).forEach(push);
+            ids.forEach(push);
+        
+            const used = new Set([normText(answer)]);
+            const distractors = [];
+            for (const id of ordered) {
+                const s = senseOf(pool[id]);
+                if (!s) {
+                    continue;
+                }
+                const k = normText(s);
+                if (used.has(k)) {
+                    continue;
+                }
+                used.add(k);
+                distractors.push({text: clip(s, 90), correct: false, from: id});
+                if (distractors.length >= 3) {
+                    break;
+                }
+            }
+            if (!distractors.length) {
+                return {ok: false, reason: "noDistractor"};
+            }
+        
+            const r = srsOf(card);
+            const rnd = rngOf(String(card.id || card.word) + "|" + (r.reps + r.lapses) + "|" + (today || ""));
+            const options = shuffle([{text: clip(answer, 90), correct: true, from: card.id}].concat(distractors), rnd);
+            return {
+                ok: true,
+                type,
+                word: card.word,
+                pos: card.pos,
+                answer: clip(answer, 90),
+                options,
+            };
+        };
+        
+        module.exports = {
+            newSrs,
+            srsOf,
+            todayStr,
+            daysBetween,
+            addDays,
+            dueState,
+            isEffective,
+            stageOf,
+            leafTierOf,
+            RATE,
+            applyReview,
+            TYPE_RECOGNIZE,
+            TYPE_RECALL,
+            pickType,
+            senseOf,
+            buildQuiz,
         };
     };
 
@@ -4535,7 +5205,9 @@
         const STORAGE_NAME = "word-forest";
         
         /** 当前数据结构的版本号。改字段含义时 +1，并在 migrate() 里补迁移。 */
-        const DATA_VERSION = 1;
+        const DATA_VERSION = 2;
+        
+        const {newSrs} = require("./srs.js");
         
         const defaults = () => ({
             version: DATA_VERSION,
@@ -4562,6 +5234,14 @@
             if (!out.cards || typeof out.cards !== "object") {
                 out.cards = {};
             }
+            /* v1 → v2：给每张卡补一份空的复习记录（从没复习过）。
+               只补缺，不动已有的记录 —— 复习进度一个字节都不能丢。 */
+            Object.keys(out.cards).forEach((id) => {
+                const c = out.cards[id];
+                if (c && typeof c === "object" && !c.srs) {
+                    c.srs = newSrs();
+                }
+            });
             if (!out.garden || typeof out.garden !== "object") {
                 out.garden = null;
             }

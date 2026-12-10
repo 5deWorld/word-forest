@@ -13,7 +13,9 @@
 const STORAGE_NAME = "word-forest";
 
 /** 当前数据结构的版本号。改字段含义时 +1，并在 migrate() 里补迁移。 */
-const DATA_VERSION = 1;
+const DATA_VERSION = 2;
+
+const {newSrs} = require("./srs.js");
 
 const defaults = () => ({
     version: DATA_VERSION,
@@ -40,6 +42,14 @@ const migrate = (saved) => {
     if (!out.cards || typeof out.cards !== "object") {
         out.cards = {};
     }
+    /* v1 → v2：给每张卡补一份空的复习记录（从没复习过）。
+       只补缺，不动已有的记录 —— 复习进度一个字节都不能丢。 */
+    Object.keys(out.cards).forEach((id) => {
+        const c = out.cards[id];
+        if (c && typeof c === "object" && !c.srs) {
+            c.srs = newSrs();
+        }
+    });
     if (!out.garden || typeof out.garden !== "object") {
         out.garden = null;
     }

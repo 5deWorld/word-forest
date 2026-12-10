@@ -21,7 +21,10 @@
 - 短语与专有名词在林分里画成**低矮灌木**，不画成树
 - 插件交付形态：思源只加载单个 `index.js` + `index.css`，`src/` 多文件经 `build.mjs` 零依赖拼接
 - `src/core.js` 由 `tools/extract-core.mjs` 从 `prototype/tree-generator.html` 自动切片生成，不手改、不写死行号
-- 改完跑 `node plugin/tests/run.mjs`（6 个文件共 117 项：core 一致性 / 解析器 / 种下 / 面板 / 林分 / 打包产物），
-  再跑 `node plugin/build.mjs --check` 确认产物与 src 一致
+- 改完跑 `node plugin/tests/run.mjs`（8 个文件共 162 项：core 一致性 / 解析器 / 种下 / 调度出题 / 面板 / 林分 / 打包产物 / package.zip），
+  再跑 `node plugin/build.mjs --check` 确认 index.js、index.css、package.zip 三者与 src 一致
 - **预览不落盘**：扫描结果只停在面板局部变量里，点「确认种下」才写 `store.data.cards`；重扫保留记忆状态
+- **浇水 = 复习**（方案 §16 MVP 第 4 条）：`src/srs.js` 纯函数管调度与出题，**答对才生效**；
+  防刷两条写死（同日重复、提前复习都不改调度、不落盘）；阶段/叶量由 S 推导，界面不暴露天数；
+  记录在 `card.srs`，store 数据版本 2。施肥暂不做（方案只写效果没写成本）；只做单棵交互，无今日队列与逾期枯萎
 - 调试解析器用 `node plugin/tools/dump-garden.mjs`（对着运行中的思源跑真实解析；Git Bash 下传 `/` 开头的路径要加 `MSYS_NO_PATHCONV=1`）

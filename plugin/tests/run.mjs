@@ -5,7 +5,7 @@
  *   node tests/run.mjs
  *
  * 顺序有讲究：先确认 core.js 与原型一致，再测解析器（词卡 → 形态参数的上游），
- * 然后测「种下」与面板流程（解析结果 → 插件状态），最后测林分视图与拼接产物。
+ * 然后测「种下」与面板流程（解析结果 → 插件状态），最后测林分视图、拼接产物与打包。
  */
 import {spawnSync} from "node:child_process";
 import {dirname, join} from "node:path";
@@ -16,9 +16,11 @@ const files = [
     "core-parity.mjs",
     "parser.test.mjs",
     "plant.test.mjs",
+    "srs.test.mjs",
     "panel.test.mjs",
     "stand.test.mjs",
     "bundle.test.mjs",
+    "pack.test.mjs",
 ];
 
 let failed = 0;

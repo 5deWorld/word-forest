@@ -14,15 +14,15 @@
   ],
   "disabledInPublish": true,
   "displayName": {
-    "zh_CN": "词林",
+    "zh-CN": "词林",
     "default": "Word Forest"
   },
   "description": {
-    "zh_CN": "在思源里种一片词林：每个单词是一棵树，复习是浇水，逾期会落叶枯萎。",
+    "zh-CN": "在思源里种一片词林：每个单词是一棵树，复习是浇水，逾期会落叶枯萎。",
     "default": "Grow a word forest in SiYuan: every word is a tree, review is watering, overdue leaves wither."
   },
   "readme": {
-    "zh_CN": "README.md",
+    "zh-CN": "README.md",
     "default": "README.md"
   },
   "keywords": [

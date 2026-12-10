@@ -103,6 +103,7 @@
 
 .wf-stage {
     position: relative;
+    flex: 0 0 auto;          /* 不让 flex 压缩画布：压扁了 overflow:hidden 会把树裁掉 */
     border: 1px solid var(--b3-border-color);
     border-radius: 6px;
     background: var(--b3-theme-background);
@@ -111,6 +112,7 @@
 
 .wf-canvas svg {
     display: block;
+    width: 100%;
     max-width: 100%;
     height: auto;
 }
@@ -441,4 +443,90 @@
     padding: 12px 4px;
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);
+}
+
+/* ---------- 浇水复习卡 ---------- */
+
+.wf-quiz {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.wf-quiz-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+}
+
+.wf-quiz-note {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-quiz-word {
+    padding: 6px 0 2px;
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--b3-theme-on-surface);
+    word-break: break-word;
+}
+
+.wf-quiz-prompt {
+    padding: 4px 0;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--b3-theme-on-surface);
+    word-break: break-word;
+}
+
+.wf-quiz-sub {
+    font-size: 12px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-quiz-answer {
+    font-size: 13px;
+    color: var(--b3-theme-on-surface);
+    word-break: break-word;
+}
+
+.wf-quiz-options {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin: 2px 0;
+}
+
+.wf-quiz-opt {
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-surface);
+    color: var(--b3-theme-on-surface);
+    font-size: 13px;
+    line-height: 1.45;
+    text-align: left;
+    cursor: pointer;
+}
+
+.wf-quiz-opt:hover {
+    background: var(--b3-theme-surface-light);
+}
+
+.wf-quiz-result {
+    padding: 6px 8px;
+    border-radius: 4px;
+    font-size: 13px;
+    line-height: 1.5;
+    background: var(--b3-theme-surface-light);
+    color: var(--b3-theme-on-surface);
+}
+
+.wf-quiz-result--ok {
+    background: var(--b3-theme-primary-lightest);
+}
+
+.wf-quiz-result--bad {
+    background: var(--b3-theme-error-lightest, var(--b3-theme-surface-light));
 }

@@ -1,10 +1,12 @@
 /**
- * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情。
+ * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情 + 浇水复习。
  *
  * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；
- * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态。
+ * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态 —— 除了浇水复习那一条路，
+ * 而那条路只调 srs.applyReview()，调度规则不在面板里另写一份。
  *
  * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。
+ * 里程碑二（浇水复习）：详情页点「浇水」→ 出题（认识 / 回忆）→ 答对才让树变化。
  *
  * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前
  * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
@@ -14,6 +16,7 @@ const {buildStand} = require("./stand.js");
 const {sampleCards, cardToParams} = require("./cards.js");
 const {listDocs, scanGarden} = require("./parser.js");
 const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");
+const srs = require("./srs.js");
 const api = require("./api.js");
 const {Dialog, showMessage, openTab} = require("siyuan");
 
@@ -37,6 +40,8 @@ const h = (tag, cls, text) => {
 const createPanel = (ctx) => {
     const store = ctx.store;
     const app = ctx.app;
+    /** 「今天」由外部注入（测试用），默认取本机日期。调度只看日期，不看时刻。 */
+    const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());
 
     let root = null;
     let stage = null;
@@ -53,7 +58,7 @@ const createPanel = (ctx) => {
     let scanBtn = null;
 
     let page = 1;
-    let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览
+    let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习
     let detailCard = null;
     let sampleCache = null;
     let lastModel = null;
@@ -61,6 +66,8 @@ const createPanel = (ctx) => {
     /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
     let pending = null;
     let scanning = false;
+    /** 复习卡状态：{cardId, quiz, revealed, picked, result}。提交答案前不碰 store。 */
+    let review = null;
 
     /* ---------- 数据来源 ---------- */
 
@@ -74,6 +81,9 @@ const createPanel = (ctx) => {
         }
         return {list: sampleCache, source: "sample"};
     };
+
+    /** 按 ID 取当前那份卡（复习会换掉对象，所以每次都重新取，别缓存引用）。 */
+    const cardById = (id) => cards().list.find((c) => c.id === id);
 
     /* ---------- 渲染：状态栏 ---------- */
 
@@ -244,19 +254,53 @@ const createPanel = (ctx) => {
     /* ---------- 渲染：单树详情 ---------- */
 
     const openDetail = (cardId) => {
-        const {list} = cards();
-        const card = list.find((c) => c.id === cardId);
+        const card = cardById(cardId);
         if (!card) {
             return;
         }
         mode = "detail";
         detailCard = card;
+        review = null;
         render();
     };
 
-    const renderDetail = () => {
-        const card = detailCard;
-        const model = core.viewDetail(cardToParams(card));
+    /**
+     * 把一棵树画进画布。
+     *
+     * 详情页按**这棵树的实际包围盒**排版，不用 core.viewDetail 的固定画布。
+     *
+     * 原型的 viewDetail 是给成树设计的：画布恒为 560×600，树固定摆在 y=520（画布底部）、
+     * 放大 4.4 倍。可刚种下的幼苗只有二十几个单位高，放大后仍缩在画布最下面那一条；
+     * 面板高度有限，.wf-stage 又是 flex 项会被压缩并裁掉溢出部分 —— 结果就是「点进去一片空白」。
+     * 所以这里自己量：画布宽取面板实际宽度，缩放让树高不超过上限、冠宽不超画布，
+     * 树垂直居中，幼苗和成树都能完整显示。
+     */
+    const drawTree = (card) => {
+        const tree = core.generateTree(Object.assign(cardToParams(card), {lod: "detail", withSoil: true}));
+        const b = tree.bounds;
+        const W = Math.max(320, Math.round(stage.clientWidth || 560));
+        const PAD_X = 24;
+        const PAD_Y = 20;
+        const MAX_H = 420;
+        const natW = Math.max(1, b.maxX - b.minX);
+        const natH = Math.max(1, b.maxY - b.minY);
+        const scale = Math.min((W - PAD_X * 2) / natW, MAX_H / natH);
+        const H = Math.round(natH * scale + PAD_Y * 2);
+        const model = {
+            w: W,
+            h: H,
+            trees: [Object.assign(tree, {
+                x: W / 2 - (b.minX + b.maxX) / 2 * scale,
+                y: PAD_Y - b.minY * scale,
+                scale,
+                opacity: 1,
+                id: "t0",
+                info: {word: card.word, stage: card.stage, cardId: card.id},
+            })],
+            labels: [],
+            hotspots: [],
+            single: true,
+        };
         canvas.replaceChildren(core.buildSVG(model, {merge: false}));
         hotLayer.replaceChildren();
         labelLayer.replaceChildren();
@@ -264,9 +308,32 @@ const createPanel = (ctx) => {
         stage.classList.remove("wf-dim");
         pagerEl.hidden = true;
         metricsEl.replaceChildren();
+    };
+
+    /** 浇水状态的人话（不暴露天数 —— 方案 §6.1）。 */
+    const waterStateText = (card) => {
+        const st = srs.dueState(card, today());
+        if (st === "new") {
+            return "今天可以浇（还没复习过）";
+        }
+        if (st === "due") {
+            return "今天可以浇";
+        }
+        if (st === "today") {
+            return "今天已经浇过 —— 再练不会让树长高（防刷：同日重复不改变调度）";
+        }
+        return "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变";
+    };
+
+    const renderDetail = () => {
+        const card = cardById(detailCard.id) || detailCard;
+        detailCard = card;
+
+        drawTree(card);
 
         infoEl.replaceChildren();
         infoEl.hidden = false;
+        const rec = srs.srsOf(card);
         const rows = [
             ["词形", card.word],
             ["词性", card.pos],
@@ -278,6 +345,10 @@ const createPanel = (ctx) => {
             ["词根", card.root || "—"],
             ["语源", card.etym || "—"],
             ["词缀", card.affix || "—"],
+            ["复习", rec.reps + rec.lapses > 0
+                ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")
+                : "还没复习过"],
+            ["浇水", waterStateText(card)],
         ];
         rows.forEach(([k, v]) => {
             const r = h("div", "wf-row");
@@ -317,9 +388,21 @@ const createPanel = (ctx) => {
         back.addEventListener("click", () => {
             mode = "stand";
             detailCard = null;
+            review = null;
             render();
         });
         actions.appendChild(back);
+
+        /* 浇水 = 复习（方案 §16 MVP 第 4 条）。示例词表不是用户的词，不让浇。 */
+        const own = cards().source === "garden";
+        const st = srs.dueState(card, today());
+        const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");
+        water.type = "button";
+        water.disabled = !own;
+        water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";
+        water.addEventListener("click", () => startReview(card));
+        actions.appendChild(water);
+
         if (DOC_ID_RE.test(card.id)) {
             const open = h("button", "wf-btn", "打开词卡文档");
             open.type = "button";
@@ -329,6 +412,187 @@ const createPanel = (ctx) => {
             actions.appendChild(open);
         }
         infoEl.appendChild(actions);
+    };
+
+    /* ---------- 浇水复习 ---------- */
+
+    /**
+     * 出题。**提交答案之前不碰 store** —— 题只是摆在面板上。
+     * 出不了题（没有释义栏 / 园里没有别的词当干扰项）就明说，不编题。
+     */
+    const startReview = (card) => {
+        const quiz = srs.buildQuiz(card, store.data.cards || {}, today());
+        if (!quiz.ok) {
+            showMessage(quiz.reason === "noSense"
+                ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"
+                : "园里没有别的词可以当干扰项，先多种几棵再来", 5000, "error");
+            return;
+        }
+        review = {cardId: card.id, quiz, revealed: false, picked: null, result: null};
+        mode = "review";
+        render();
+    };
+
+    /** 提交答案：结算 → 写回插件状态 → 落盘。调度规则全在 srs.applyReview() 里。 */
+    const submitReview = async (rating) => {
+        if (!review || review.result) {
+            return;
+        }
+        const card = cardById(review.cardId);
+        if (!card) {
+            review = null;
+            mode = "stand";
+            render();
+            return;
+        }
+        const out = srs.applyReview(card, rating, today());
+        if (out.effective) {
+            store.data.cards[card.id] = out.card;
+            store.data.ledger = store.data.ledger || {water: 0, fert: 0, fruits: []};
+            store.data.ledger.water = (store.data.ledger.water | 0) + 1;
+            try {
+                await store.save();
+            } catch (e) {
+                showMessage("保存失败：" + e.message, 6000, "error");
+            }
+        }
+        review.result = out;
+        review.picked = rating;
+        render();
+    };
+
+    const renderReview = () => {
+        const card = cardById(review.cardId);
+        if (!card) {
+            review = null;
+            mode = "stand";
+            renderStand();
+            return;
+        }
+        /* 树上不显示词形；回忆题翻面前也不显示 —— 面板上的词形一律不画 */
+        drawTree(card);
+
+        const q = review.quiz;
+        infoEl.replaceChildren();
+        infoEl.hidden = false;
+
+        const box = h("div", "wf-quiz");
+        box.appendChild(h("div", "wf-quiz-title", "浇水 · " + q.type));
+        box.appendChild(h("div", "wf-quiz-note", "答对才让树变化。"));
+
+        if (review.result) {
+            const out = review.result;
+            const eff = out.effects;
+            box.appendChild(h("div", "wf-quiz-prompt", q.type === "认识" ? q.word : q.prompt));
+            if (q.type === "认识") {
+                box.appendChild(h("div", "wf-quiz-answer", "释义：" + q.answer));
+            } else {
+                box.appendChild(h("div", "wf-quiz-answer", "词形：" + q.word + (q.ipa ? "  " + q.ipa : "")));
+            }
+            const right = review.picked >= srs.RATE.HAZY;
+            box.appendChild(h("div", "wf-quiz-result" + (right ? " wf-quiz-result--ok" : " wf-quiz-result--bad"),
+                resultText(out)));
+            const actions = h("div", "wf-actions");
+            const again = h("button", "wf-btn wf-btn--primary", "看看这棵树");
+            again.type = "button";
+            again.addEventListener("click", () => {
+                const id = review.cardId;
+                review = null;
+                mode = "detail";
+                detailCard = cardById(id);
+                render();
+            });
+            actions.appendChild(again);
+            const toStand = h("button", "wf-btn", "返回林分");
+            toStand.type = "button";
+            toStand.addEventListener("click", () => {
+                review = null;
+                mode = "stand";
+                detailCard = null;
+                render();
+            });
+            actions.appendChild(toStand);
+            box.appendChild(actions);
+            infoEl.appendChild(box);
+            return;
+        }
+
+        if (q.type === "认识") {
+            box.appendChild(h("div", "wf-quiz-word", q.word));
+            if (q.pos) {
+                box.appendChild(h("div", "wf-quiz-sub", q.pos));
+            }
+            const list = h("div", "wf-quiz-options");
+            q.options.forEach((opt) => {
+                const b = h("button", "wf-quiz-opt", opt.text);
+                b.type = "button";
+                b.addEventListener("click", () => submitReview(opt.correct ? srs.RATE.GOOD : srs.RATE.LOST));
+                list.appendChild(b);
+            });
+            box.appendChild(list);
+        } else {
+            box.appendChild(h("div", "wf-quiz-prompt", q.prompt));
+            if (q.pos) {
+                box.appendChild(h("div", "wf-quiz-sub", q.pos));
+            }
+            if (!review.revealed) {
+                const flip = h("button", "wf-btn wf-btn--primary", "翻面");
+                flip.type = "button";
+                flip.addEventListener("click", () => {
+                    review.revealed = true;
+                    render();
+                });
+                const bar = h("div", "wf-actions");
+                bar.appendChild(flip);
+                box.appendChild(bar);
+            } else {
+                box.appendChild(h("div", "wf-quiz-word", q.word));
+                if (q.ipa) {
+                    box.appendChild(h("div", "wf-quiz-sub", q.ipa));
+                }
+                const bar = h("div", "wf-actions");
+                [[srs.RATE.GOOD, "记得"], [srs.RATE.HAZY, "模糊"], [srs.RATE.LOST, "忘了"]].forEach(([rate, label]) => {
+                    const b = h("button", "wf-btn", label);
+                    b.type = "button";
+                    b.addEventListener("click", () => submitReview(rate));
+                    bar.appendChild(b);
+                });
+                box.appendChild(bar);
+            }
+        }
+
+        const quit = h("div", "wf-actions");
+        const cancel = h("button", "wf-btn", "不浇了");
+        cancel.type = "button";
+        cancel.addEventListener("click", () => {
+            const id = review.cardId;
+            review = null;
+            mode = "detail";
+            detailCard = cardById(id);
+            render();
+        });
+        quit.appendChild(cancel);
+        box.appendChild(quit);
+
+        infoEl.appendChild(box);
+    };
+
+    /** 结算结果的人话。不暴露天数（§6.1），只说阶段 / 叶量怎么变。 */
+    const resultText = (out) => {
+        if (!out.effective) {
+            return out.reason === "today"
+                ? "今天已经浇过这棵树了 —— 再练不会让它长高（同日重复复习不改变调度）。"
+                : "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变。";
+        }
+        const e = out.effects;
+        if (e.rating < srs.RATE.HAZY) {
+            return "没记住 —— 掉了几片叶（" + e.leafFrom + " → " + e.leafTo + "），明天再来。";
+        }
+        if (e.direction === "up") {
+            return "答对了 —— 这棵树长了一点（" + e.stageFrom + " → " + e.stageTo
+                + "，叶量 " + e.leafFrom + " → " + e.leafTo + "）。";
+        }
+        return "答对了 —— 记下了，间隔拉长后下次再浇（阶段 " + e.stageFrom + "，叶量 " + e.leafFrom + "）。";
     };
 
     /* ---------- 总渲染 ---------- */
@@ -345,6 +609,10 @@ const createPanel = (ctx) => {
         if (isPreview) {
             infoEl.hidden = true;
             renderPreview();
+            return;
+        }
+        if (mode === "review" && review) {
+            renderReview();
             return;
         }
         if (mode === "detail" && detailCard) {
@@ -382,6 +650,7 @@ const createPanel = (ctx) => {
             };
             mode = "preview";
             detailCard = null;
+            review = null;
         } catch (e) {
             console.error("[word-forest] 扫描失败：", e);
             showMessage("扫描失败：" + e.message, 6000, "error");
@@ -411,6 +680,7 @@ const createPanel = (ctx) => {
             return;
         }
         pending = null;
+        review = null;
         mode = "stand";
         page = 1;
         detailCard = null;
@@ -421,6 +691,7 @@ const createPanel = (ctx) => {
 
     const cancelPreview = () => {
         pending = null;
+        review = null;
         mode = "stand";
         render();
     };
@@ -686,6 +957,7 @@ const createPanel = (ctx) => {
     const destroy = () => {
         clearTimeout(resizeTimer);
         pending = null;
+        review = null;
         if (root && root.parentNode) {
             root.parentNode.removeChild(root);
         }

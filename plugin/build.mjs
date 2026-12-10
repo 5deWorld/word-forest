@@ -13,12 +13,13 @@
  *   （实现见 tools/registry.mjs，与开发预览页共用）。
  *
  * 用法：node build.mjs [--check]
- *   --check  只比对，不写文件
+ *   --check  只比对，不写文件（index.js / index.css / package.zip 都要与 src/ 一致）
  */
 import {readFileSync, writeFileSync, existsSync} from "node:fs";
 import {dirname, join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {wrapModules} from "./tools/registry.mjs";
+import {packDir} from "./tools/pack.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(root, "src");
@@ -47,7 +48,10 @@ const css = existsSync(cssPath) ? readFileSync(cssPath, "utf8") : "";
 
 const outJs = join(root, "index.js");
 const outCss = join(root, "index.css");
+const outZip = join(root, "package.zip");
 
+/* package.zip：思源的交付物。集市与「手动安装插件」都只认这个包。
+   注意它必须基于**已经写好的** index.js / index.css 打包 —— 先打后写会打进旧产物。 */
 if (process.argv.includes("--check")) {
     let ok = true;
     if (!existsSync(outJs) || readFileSync(outJs, "utf8") !== js) {
@@ -61,11 +65,18 @@ if (process.argv.includes("--check")) {
     if (!ok) {
         process.exit(1);
     }
+    if (!existsSync(outZip) || !readFileSync(outZip).equals(packDir(root))) {
+        console.error("[build] package.zip 不是最新 —— 请重新运行 node build.mjs");
+        process.exit(1);
+    }
     console.log("[build] 一致（" + files.length + " 个模块）");
     process.exit(0);
 }
 
 writeFileSync(outJs, js, "utf8");
 writeFileSync(outCss, css, "utf8");
+const zip = packDir(root);
+writeFileSync(outZip, zip);
 console.log("[build] 已生成 index.js（" + files.length + " 个模块，" + js.split("\n").length + " 行）");
 console.log("[build] 已生成 index.css（" + css.split("\n").length + " 行）");
+console.log("[build] 已生成 package.zip（" + (zip.length / 1024).toFixed(1) + " KB）");
