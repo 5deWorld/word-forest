@@ -90,6 +90,7 @@ const solvePageSize = (cards, W, opt) => {
     const minVis = opt.minVis || 0.34;
     const maxOv = opt.maxOv || 0.45;
     const margin = opt.margin == null ? 0.03 : opt.margin;
+    const H = +opt.height || 0;               // 目标高度：求解时按真实行数实测
     const N = cards.length;
     const avgNat = N
         ? cards.reduce((a, c) => {
@@ -114,7 +115,7 @@ const solvePageSize = (cards, W, opt) => {
             if (!items.length) {
                 continue;
             }
-            const L = layoutForest(items, W, {order: "alpha"});
+            const L = layoutForest(items, W, {order: "alpha", targetH: H});
             const crown = items.reduce((a, it) => a + it.cw * it.vigor * L.scale * (it.rowF || 1), 0) / items.length;
             /* 这一页的可辨下限：整页树放到最大缩放都够不着严格阈值（一片幼苗）才放宽，
                够得着就用严格阈值 —— 成树页一步都不让。 */
@@ -152,10 +153,13 @@ const solvePageSize = (cards, W, opt) => {
         };
     };
 
-    /* per 越大冠宽越小，单调，可以二分 */
+    /* per 越大冠宽越小，单调，可以二分。
+       上限原写死 60（按 4 行估的）；给了目标高度后行数变多，一页要放得下更多树
+       才能既铺满面板又保持行内密度，所以用 N 做上限，由指标自己收敛。
+       没给高度时仍守住 60 —— 保持旧的每页树数不变，不打扰没传高度的调用方。 */
     const search = () => {
         let lo = 1;
-        let hi = Math.min(N, 60);
+        let hi = H ? N : Math.min(N, 60);
         let best = 1;
         let info = null;
         while (lo <= hi) {
@@ -189,6 +193,7 @@ const solvePageSize = (cards, W, opt) => {
  * @param {Card[]} cards 词卡（任意顺序，内部按字母 A→Z 排）
  * @param {Object} opt
  * @param {number}  opt.width      画布宽度（像素）
+ * @param {number}  opt.height     目标画布高度（像素）：面板可用高度，让整片林子铺满面板
  * @param {boolean} opt.autoPage   是否自动求每页树数（默认 true）
  * @param {number}  opt.pageSize   手动指定每页树数（0 = 不分页）
  * @param {number}  opt.page       第几页（从 1 起）
@@ -200,6 +205,7 @@ const solvePageSize = (cards, W, opt) => {
 const buildStand = (cards, opt) => {
     opt = opt || {};
     const W = +opt.width || 720;
+    const Htarget = +opt.height || 0;
     const u = W / 720;
     const trees = [];
     const labels = [];
@@ -229,7 +235,9 @@ const buildStand = (cards, opt) => {
     const slice = sorted.slice((page - 1) * per, page * per);
 
     const items = itemsOf(slice);
-    const L = layoutForest(items, W, {aerial: opt.aerial !== false, order: "alpha"});
+    const L = layoutForest(items, W, {
+        aerial: opt.aerial !== false, order: "alpha", targetH: Htarget,
+    });
     const H = L.H;
     const gy = L.gy;
 

@@ -1285,6 +1285,9 @@ function layoutForest(items,W,opt){
   const maxScale=opt.maxScale||1.7;
   const targetPx=opt.targetPx||66;      // 目标：每棵树冠在屏幕上至少这么宽，才认得出骨架与叶形
   const pad=opt.pad||8;
+  /* 目标画布高度：插件把面板的可用高度传进来，让整片林子铺满面板，而不是缩在顶上一条。
+     0 / 不传 = 旧行为（高度由行数自然算出），保护原型视图的既有构图。 */
+  const targetH=Math.max(0,+opt.targetH||0);
   /* 1) 分区：v0.6 起土地统一，语源不再分块 —— 全园只有一个分区 */
   const zones=[];
   items.forEach(it=>{let z=zones.find(q=>q.key===it.zone);if(!z){z={key:it.zone,items:[]};zones.push(z);}z.items.push(it);});
@@ -1313,10 +1316,18 @@ function layoutForest(items,W,opt){
   };
   let R=items.length>=12?3:items.length>=4?2:1,best=assign(R);
   const avgCw=items.reduce((a,it)=>a+it.cw*it.vigor,0)/Math.max(1,items.length);
-  const maxR=Math.min(4,Math.max(1,Math.floor(items.length/4)));
+  const avgCh=items.reduce((a,it)=>a+it.ch*it.vigor,0)/Math.max(1,items.length);
+  /* 行数上限：没给目标高度时照旧最多 4 行（原型的构图不动）。
+     给了 targetH 就按「面板高度 / 每行占高」放开 —— 每行占高按最大缩放估（幼苗缩放已封顶 1.7，
+     树大小保持现状），宁可估得偏小，余的高度最后摊进行距。至少给每行留 2 棵，免得排成单列。 */
+  const rowPx=Math.max(14,avgCh*maxScale*0.7);
+  const maxR=targetH>0
+      ? Math.max(1,Math.min(Math.floor(items.length/2),Math.round(targetH/rowPx)))
+      : Math.min(4,Math.max(1,Math.floor(items.length/4)));
+  if(targetH>0&&maxR>1){R=maxR;best=assign(R);}
   /* 行数从少到多试：先保证「每棵树冠 ≥ targetPx」，实在达不到再靠行数换缩放 */
   while(R<maxR&&avgCw*best.scale<targetPx){R++;best=assign(R);}
-  while(best.scale<minScale&&R<4){R++;best=assign(R);}
+  while(best.scale<minScale&&R<maxR){R++;best=assign(R);}
   const rows=best.rows;
   /* 3) 分区宽度按「该区最挤一行的有效宽度」分配 —— 不是按词数，
         否则冠宽大的区会被挤扁、冠宽小的区会空着 */
@@ -1415,11 +1426,23 @@ function layoutForest(items,W,opt){
   for(let k=0;k<24;k++){
     ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
     if(visOf()>=0.41)break;
+    /* 给定目标高度时，别为了让遮挡更好而无限拉行距 —— 一超目标就停手，
+       余量交给下面的补齐逻辑均摊；否则 24 轮 ×1.07 会把画布顶到目标高度之外。 */
+    if(targetH>0&&ys[R-1]+rowH[0]+30>=targetH)break;
     for(let i=0;i<gaps.length;i++)gaps[i]*=1.07;
   }
   const yOff=rowH[0]+4;                // 远景行：树冠必须完整落在画布内（曾因 yOff 过小被顶边裁掉）
   const gy=Math.round(yOff-0.45*rowH[0]);   // 地平线：远景树冠探出地平线之上
-  const H=Math.round(yOff+ys[R-1]+26);
+  let H=Math.round(yOff+ys[R-1]+26);
+  /* 给定目标高度时，把缺口摊进各行的行距 —— 只拉开树的上下间隔，不放大树本身。
+     铺满整块面板：上面的 4 行只占 90px，下面一大片白；拉到 targetH 后每行之间留白变大，
+     整片面板都成为树园。遮挡只会变好（行距变大），冠宽 / 重叠 / 出界都不受影响。 */
+  if(targetH>0&&H<targetH&&R>1){
+    const extra=(targetH-H)/(R-1);
+    for(let i=0;i<gaps.length;i++)gaps[i]+=extra;
+    ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
+    H=Math.round(yOff+ys[R-1]+26);
+  }
   slots.forEach(s=>{
     const it=s.it,f=rowF(R,s.r);
     it.x=r2(s.x);it.y=r2(yOff+ys[s.r]+s.jy);it.scale=r2(scale*f*it.vigor);

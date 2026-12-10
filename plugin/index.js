@@ -1572,6 +1572,9 @@
           const maxScale=opt.maxScale||1.7;
           const targetPx=opt.targetPx||66;      // 目标：每棵树冠在屏幕上至少这么宽，才认得出骨架与叶形
           const pad=opt.pad||8;
+          /* 目标画布高度：插件把面板的可用高度传进来，让整片林子铺满面板，而不是缩在顶上一条。
+             0 / 不传 = 旧行为（高度由行数自然算出），保护原型视图的既有构图。 */
+          const targetH=Math.max(0,+opt.targetH||0);
           /* 1) 分区：v0.6 起土地统一，语源不再分块 —— 全园只有一个分区 */
           const zones=[];
           items.forEach(it=>{let z=zones.find(q=>q.key===it.zone);if(!z){z={key:it.zone,items:[]};zones.push(z);}z.items.push(it);});
@@ -1600,10 +1603,18 @@
           };
           let R=items.length>=12?3:items.length>=4?2:1,best=assign(R);
           const avgCw=items.reduce((a,it)=>a+it.cw*it.vigor,0)/Math.max(1,items.length);
-          const maxR=Math.min(4,Math.max(1,Math.floor(items.length/4)));
+          const avgCh=items.reduce((a,it)=>a+it.ch*it.vigor,0)/Math.max(1,items.length);
+          /* 行数上限：没给目标高度时照旧最多 4 行（原型的构图不动）。
+             给了 targetH 就按「面板高度 / 每行占高」放开 —— 每行占高按最大缩放估（幼苗缩放已封顶 1.7，
+             树大小保持现状），宁可估得偏小，余的高度最后摊进行距。至少给每行留 2 棵，免得排成单列。 */
+          const rowPx=Math.max(14,avgCh*maxScale*0.7);
+          const maxR=targetH>0
+              ? Math.max(1,Math.min(Math.floor(items.length/2),Math.round(targetH/rowPx)))
+              : Math.min(4,Math.max(1,Math.floor(items.length/4)));
+          if(targetH>0&&maxR>1){R=maxR;best=assign(R);}
           /* 行数从少到多试：先保证「每棵树冠 ≥ targetPx」，实在达不到再靠行数换缩放 */
           while(R<maxR&&avgCw*best.scale<targetPx){R++;best=assign(R);}
-          while(best.scale<minScale&&R<4){R++;best=assign(R);}
+          while(best.scale<minScale&&R<maxR){R++;best=assign(R);}
           const rows=best.rows;
           /* 3) 分区宽度按「该区最挤一行的有效宽度」分配 —— 不是按词数，
                 否则冠宽大的区会被挤扁、冠宽小的区会空着 */
@@ -1702,11 +1713,23 @@
           for(let k=0;k<24;k++){
             ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
             if(visOf()>=0.41)break;
+            /* 给定目标高度时，别为了让遮挡更好而无限拉行距 —— 一超目标就停手，
+               余量交给下面的补齐逻辑均摊；否则 24 轮 ×1.07 会把画布顶到目标高度之外。 */
+            if(targetH>0&&ys[R-1]+rowH[0]+30>=targetH)break;
             for(let i=0;i<gaps.length;i++)gaps[i]*=1.07;
           }
           const yOff=rowH[0]+4;                // 远景行：树冠必须完整落在画布内（曾因 yOff 过小被顶边裁掉）
           const gy=Math.round(yOff-0.45*rowH[0]);   // 地平线：远景树冠探出地平线之上
-          const H=Math.round(yOff+ys[R-1]+26);
+          let H=Math.round(yOff+ys[R-1]+26);
+          /* 给定目标高度时，把缺口摊进各行的行距 —— 只拉开树的上下间隔，不放大树本身。
+             铺满整块面板：上面的 4 行只占 90px，下面一大片白；拉到 targetH 后每行之间留白变大，
+             整片面板都成为树园。遮挡只会变好（行距变大），冠宽 / 重叠 / 出界都不受影响。 */
+          if(targetH>0&&H<targetH&&R>1){
+            const extra=(targetH-H)/(R-1);
+            for(let i=0;i<gaps.length;i++)gaps[i]+=extra;
+            ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
+            H=Math.round(yOff+ys[R-1]+26);
+          }
           slots.forEach(s=>{
             const it=s.it,f=rowF(R,s.r);
             it.x=r2(s.x);it.y=r2(yOff+ys[s.r]+s.jy);it.scale=r2(scale*f*it.vigor);
@@ -2453,6 +2476,7 @@
             const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());
         
             let root = null;
+            let headEl = null;
             let stage = null;
             let canvas = null;
             let hotLayer = null;
@@ -2523,12 +2547,30 @@
         
             /* ---------- 渲染：林分视图 ---------- */
         
+            /**
+             * 量出舞台能占的高度：面板内容高度减去头 / 状态 / 底栏与内边距。
+             * 让求解器把林子铺满这块高度，而不是只画顶上 90px、下面一大片白。
+             * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。
+             */
+            const stageHeight = () => {
+                const box = root.clientHeight || 0;
+                if (!box) {
+                    return 0;
+                }
+                const chrome = (headEl ? headEl.offsetHeight : 0)
+                    + statusEl.offsetHeight + footEl.offsetHeight;
+                const padding = 22;   /* .wf-panel: padding 10px 12px 12px */
+                const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */
+                return Math.max(240, Math.round(box - chrome - padding - gaps - 4));
+            };
+        
             const renderStand = () => {
                 const {list} = cards();
                 const s = store.data.settings || {};
                 const width = Math.max(320, Math.round(stage.clientWidth || 560));
                 const model = buildStand(list, {
                     width,
+                    height: stageHeight(),
                     autoPage: s.autoPage !== false,
                     pageSize: +s.pageSize || 0,
                     page,
@@ -3318,6 +3360,7 @@
                 scanBtn.addEventListener("click", scan);
                 actions.appendChild(scanBtn);
                 head.appendChild(actions);
+                headEl = head;
                 root.appendChild(head);
         
                 statusEl = h("div", "wf-status");
@@ -4947,6 +4990,7 @@
             const minVis = opt.minVis || 0.34;
             const maxOv = opt.maxOv || 0.45;
             const margin = opt.margin == null ? 0.03 : opt.margin;
+            const H = +opt.height || 0;               // 目标高度：求解时按真实行数实测
             const N = cards.length;
             const avgNat = N
                 ? cards.reduce((a, c) => {
@@ -4971,7 +5015,7 @@
                     if (!items.length) {
                         continue;
                     }
-                    const L = layoutForest(items, W, {order: "alpha"});
+                    const L = layoutForest(items, W, {order: "alpha", targetH: H});
                     const crown = items.reduce((a, it) => a + it.cw * it.vigor * L.scale * (it.rowF || 1), 0) / items.length;
                     /* 这一页的可辨下限：整页树放到最大缩放都够不着严格阈值（一片幼苗）才放宽，
                        够得着就用严格阈值 —— 成树页一步都不让。 */
@@ -5009,10 +5053,13 @@
                 };
             };
         
-            /* per 越大冠宽越小，单调，可以二分 */
+            /* per 越大冠宽越小，单调，可以二分。
+               上限原写死 60（按 4 行估的）；给了目标高度后行数变多，一页要放得下更多树
+               才能既铺满面板又保持行内密度，所以用 N 做上限，由指标自己收敛。
+               没给高度时仍守住 60 —— 保持旧的每页树数不变，不打扰没传高度的调用方。 */
             const search = () => {
                 let lo = 1;
-                let hi = Math.min(N, 60);
+                let hi = H ? N : Math.min(N, 60);
                 let best = 1;
                 let info = null;
                 while (lo <= hi) {
@@ -5046,6 +5093,7 @@
          * @param {Card[]} cards 词卡（任意顺序，内部按字母 A→Z 排）
          * @param {Object} opt
          * @param {number}  opt.width      画布宽度（像素）
+         * @param {number}  opt.height     目标画布高度（像素）：面板可用高度，让整片林子铺满面板
          * @param {boolean} opt.autoPage   是否自动求每页树数（默认 true）
          * @param {number}  opt.pageSize   手动指定每页树数（0 = 不分页）
          * @param {number}  opt.page       第几页（从 1 起）
@@ -5057,6 +5105,7 @@
         const buildStand = (cards, opt) => {
             opt = opt || {};
             const W = +opt.width || 720;
+            const Htarget = +opt.height || 0;
             const u = W / 720;
             const trees = [];
             const labels = [];
@@ -5086,7 +5135,9 @@
             const slice = sorted.slice((page - 1) * per, page * per);
         
             const items = itemsOf(slice);
-            const L = layoutForest(items, W, {aerial: opt.aerial !== false, order: "alpha"});
+            const L = layoutForest(items, W, {
+                aerial: opt.aerial !== false, order: "alpha", targetH: Htarget,
+            });
             const H = L.H;
             const gy = L.gy;
         

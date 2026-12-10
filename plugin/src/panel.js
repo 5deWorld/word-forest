@@ -44,6 +44,7 @@ const createPanel = (ctx) => {
     const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());
 
     let root = null;
+    let headEl = null;
     let stage = null;
     let canvas = null;
     let hotLayer = null;
@@ -114,12 +115,30 @@ const createPanel = (ctx) => {
 
     /* ---------- 渲染：林分视图 ---------- */
 
+    /**
+     * 量出舞台能占的高度：面板内容高度减去头 / 状态 / 底栏与内边距。
+     * 让求解器把林子铺满这块高度，而不是只画顶上 90px、下面一大片白。
+     * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。
+     */
+    const stageHeight = () => {
+        const box = root.clientHeight || 0;
+        if (!box) {
+            return 0;
+        }
+        const chrome = (headEl ? headEl.offsetHeight : 0)
+            + statusEl.offsetHeight + footEl.offsetHeight;
+        const padding = 22;   /* .wf-panel: padding 10px 12px 12px */
+        const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */
+        return Math.max(240, Math.round(box - chrome - padding - gaps - 4));
+    };
+
     const renderStand = () => {
         const {list} = cards();
         const s = store.data.settings || {};
         const width = Math.max(320, Math.round(stage.clientWidth || 560));
         const model = buildStand(list, {
             width,
+            height: stageHeight(),
             autoPage: s.autoPage !== false,
             pageSize: +s.pageSize || 0,
             page,
@@ -909,6 +928,7 @@ const createPanel = (ctx) => {
         scanBtn.addEventListener("click", scan);
         actions.appendChild(scanBtn);
         head.appendChild(actions);
+        headEl = head;
         root.appendChild(head);
 
         statusEl = h("div", "wf-status");

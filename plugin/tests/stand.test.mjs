@@ -224,6 +224,57 @@ check("自动分页：同一张卡改了字段，尺寸跟着重算（缓存带�
     assert(after.natural > before.natural, "长成成树后自然冠宽应更大（" + before.natural + " → " + after.natural + "）");
 });
 
+/* ---------- 目标高度：整片林子铺满面板 ---------- */
+check("目标高度：画布高度接近面板可用高度（不再只占顶上一条）", () => {
+    const many = [];
+    for (let i = 0; i < 300; i++) {
+        many.push(emptyCard("h" + i, "doc-h" + i));
+    }
+    const flat = buildStand(many, {width: 720, autoPage: false, pageSize: 300, page: 1});
+    const tall = buildStand(many, {width: 720, height: 600, autoPage: false, pageSize: 300, page: 1});
+    assert(flat.h < 150, "无目标高度时应保持原来的自然高度，实际 " + flat.h);
+    assert(tall.h >= 570 && tall.h <= 640, "给了 600px 目标高度后画布应铺满，实际 " + tall.h);
+});
+
+check("目标高度：靠增加行数铺满，树苗大小（缩放）不变", () => {
+    const many = [];
+    for (let i = 0; i < 300; i++) {
+        many.push(emptyCard("g" + i, "doc-g" + i));
+    }
+    /* 两边都走自动分页：无高度时每页少、4 行；给了高度后每页多、行数多，
+       但冠宽必须一样 —— 树苗大小不因为铺满面板而被放大。 */
+    const flat = buildStand(many, {width: 720});
+    const tall = buildStand(many, {width: 720, height: 600});
+    assert(tall.metrics.rows > flat.metrics.rows * 3,
+        "铺满高度应靠增加行数（" + flat.metrics.rows + " → " + tall.metrics.rows + "）");
+    assert(Math.abs(tall.metrics.crown - flat.metrics.crown) < 4,
+        "树苗冠宽不应被放大：flat=" + Math.round(flat.metrics.crown) + " tall=" + Math.round(tall.metrics.crown));
+    assert(Math.abs(tall.layout.scale - flat.layout.scale) < 0.01, "全局缩放不应改变");
+});
+
+check("目标高度：铺满后仍不出界、不裁切，指标达标", () => {
+    const many = [];
+    for (let i = 0; i < 300; i++) {
+        many.push(emptyCard("q" + i, "doc-q" + i));
+    }
+    const m = buildStand(many, {width: 720, height: 500, autoPage: false, pageSize: 300, page: 1});
+    assert(m.metrics.out === 0, "不应有树出界");
+    assert(m.metrics.cut === 0, "不应有树被裁切");
+    assert(m.metrics.minVis >= 0.34, "后排露出率不应低于下限，实际 " + m.metrics.minVis);
+});
+
+check("目标高度：自动分页一页放得下整批树，行数随高度增长", () => {
+    const many = [];
+    for (let i = 0; i < 300; i++) {
+        many.push(emptyCard("a" + i, "doc-a" + i));
+    }
+    const short = buildStand(many, {width: 720, height: 300});
+    const tall = buildStand(many, {width: 720, height: 700});
+    assert(short.paging.per <= tall.paging.per, "面板越高，每页应放得下越多树");
+    assert(tall.paging.per >= many.length, "700px 高的面板应一页放下 300 棵树，实际 " + tall.paging.per);
+    assert(tall.metrics.rows > short.metrics.rows, "更高的面板行数应更多");
+});
+
 /* ---------- 指标 ---------- */
 check("指标：不出界、不裁切、可辨", () => {
     const m = buildStand(cards, base);
