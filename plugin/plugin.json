@@ -2,7 +2,7 @@
   "name": "word-forest",
   "author": "muji_a",
   "url": "https://github.com/5deWorld/word-forest",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "minAppVersion": "3.8.0",
   "backends": [
     "all"

@@ -233,7 +233,7 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\SiYuan\data\plugins\word-for
 
 1. 提升 `plugin.json` 的 `version`（semver）
 2. `node build.mjs` 生成 `package.zip`
-3. 在 GitHub 上创建 Release，Tag 用版本号（如 `v0.1.0`），把 `package.zip` 作为附件上传
+3. 在 GitHub 上创建 Release，Tag 用版本号（如 `v1.0.0`），把 `package.zip` 作为附件上传
 4. 首次发布还要向 [社区集市仓库](https://github.com/siyuan-note/bazaar) 提 PR：
    在根目录 `plugins.txt` 加一行 `5deWorld/word-forest`
 
