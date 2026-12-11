@@ -2471,6 +2471,53 @@
             return e;
         };
         
+        /* 动画用的 SVG 小工具。纯装饰，不参与任何逻辑；测试桩里 createElementNS 会回落到假元素。 */
+        const SVG_NS = "http://www.w3.org/2000/svg";
+        const svgEl = (tag, attrs, kids) => {
+            const e = document.createElementNS(SVG_NS, tag);
+            if (attrs) {
+                Object.keys(attrs).forEach((k) => e.setAttribute(k, attrs[k]));
+            }
+            if (kids) {
+                kids.forEach((c) => e.appendChild(c));
+            }
+            return e;
+        };
+        
+        /** 一把倾斜的洒水壶：壶身 + 提手 + 壶嘴 + 花洒头。视角朝左，配 CSS 旋转成倾倒状。 */
+        const makeWateringCan = () => {
+            const stroke = "var(--b3-theme-on-surface, #3a6ea5)";
+            const g = svgEl("g", null, [
+                svgEl("path", {d: "M46 24 C46 2 84 2 84 24", fill: "none", stroke, "stroke-width": 5, "stroke-linecap": "round"}),
+                svgEl("rect", {x: 34, y: 26, width: 58, height: 54, rx: 10,
+                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
+                svgEl("rect", {x: 30, y: 20, width: 66, height: 10, rx: 5,
+                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
+                svgEl("path", {d: "M34 38 L4 26 L2 39 L34 60 Z",
+                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
+                svgEl("ellipse", {cx: 5, cy: 33, rx: 6, ry: 10, transform: "rotate(18 5 33)",
+                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
+            ]);
+            [[2, 29], [6, 28], [3, 35], [7, 34]].forEach(([cx, cy]) => {
+                g.appendChild(svgEl("circle", {cx, cy, r: 1.3, fill: "var(--b3-theme-surface, #fff)"}));
+            });
+            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [g]);
+        };
+        
+        /** 一袋肥料：梯形袋身 + 袋口 + NPK 标记，配 CSS 旋转成撒肥状。 */
+        const makeFertBag = () => {
+            const stroke = "var(--b3-theme-success, #5f9e77)";
+            const label = svgEl("text", {x: 58, y: 62, "text-anchor": "middle", "font-size": "17",
+                "font-weight": "bold", fill: "var(--b3-theme-surface, #fff)"});
+            label.textContent = "NPK";
+            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [
+                svgEl("path", {d: "M32 30 L86 30 L80 82 L38 82 Z",
+                    fill: "var(--b3-theme-success-light, #a8d5b5)", stroke, "stroke-width": 2}),
+                svgEl("rect", {x: 29, y: 23, width: 60, height: 9, rx: 3, fill: stroke}),
+                label,
+            ]);
+        };
+        
         /**
          * @param ctx {{store: Object, app: Object}}
          */
@@ -2486,6 +2533,9 @@
             let canvas = null;
             let hotLayer = null;
             let labelLayer = null;
+            /* 浇水 / 施肥的动画层：只做视觉反馈，不参与调度、不碰 store。 */
+            let fxLayer = null;
+            let fxTimer = null;
             let tip = null;
             let statusEl = null;
             let pagerEl = null;
@@ -2555,6 +2605,66 @@
                     scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
                     scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";
                 }
+            };
+        
+            /* ---------- 浇水 / 施肥动画（纯外观，不参与调度） ---------- */
+        
+            const FX_CLASSES = ["wf-fx--water", "wf-fx--fert", "wf-fx--grow", "wf-fx--wilt"];
+            let fxSeq = 0;
+        
+            /** 清掉上一次动画残留。重绘树时也会调用，避免换树后还挂着水滴。 */
+            const clearFx = () => {
+                fxSeq++;
+                if (fxTimer) {
+                    clearTimeout(fxTimer);
+                    fxTimer = null;
+                }
+                if (fxLayer) {
+                    fxLayer.replaceChildren();
+                }
+                if (stage) {
+                    FX_CLASSES.forEach((c) => stage.classList.remove(c));
+                }
+            };
+        
+            /**
+             * 答题提交后播一段动画：洒水壶倾倒浇水 / 肥料袋撒肥，树轻微晃 / 长。
+             * 只在视觉层加 DOM 与 class —— 不改 card、store、srs，调度完全不受影响。
+             */
+            const playFx = (kind, out) => {
+                if (!fxLayer || !stage) {
+                    return;
+                }
+                clearFx();
+                const isFert = kind === "fert";
+                stage.classList.add(isFert ? "wf-fx--fert" : "wf-fx--water");
+                const right = !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);
+                stage.classList.add(right ? "wf-fx--grow" : "wf-fx--wilt");
+        
+                /* 壶 / 袋从右上探入并倾倒；停在树冠上方，动画结束自动退场。 */
+                const tool = h("div", "wf-fx-tool");
+                tool.appendChild(isFert ? makeFertBag() : makeWateringCan());
+                fxLayer.appendChild(tool);
+        
+                /* 从壶嘴洒出的水珠 / 从袋口撒出的颗粒：沿一段角度扇形飞出再落下。 */
+                const n = isFert ? 9 : 11;
+                for (let i = 0; i < n; i++) {
+                    const p = h("i", isFert ? "wf-fx-mote" : "wf-fx-drop");
+                    /* 每条粒子独享一条抛物线：方向、跨度、时长都错开，避免整齐地把水滴排成一列。 */
+                    const spread = (i - (n - 1) / 2) / (n - 1);      // -0.5 ~ 0.5
+                    /* 起点在壶嘴 / 袋口（位置由 CSS 的 --spout-x/--spout-y 跟着工具算），这里只加几像素散布。 */
+                    p.style.setProperty("--sx", (spread * 8).toFixed(1) + "px");
+                    p.style.setProperty("--bx", (spread * 10).toFixed(1) + "px");
+                    p.style.setProperty("--ex", (50 + spread * 12).toFixed(1) + "%");  // 终点：树冠内（略散）
+                    p.style.animationDelay = (0.42 + i * 0.075).toFixed(2) + "s";
+                    fxLayer.appendChild(p);
+                }
+                const mine = fxSeq;
+                fxTimer = setTimeout(() => {
+                    if (mine === fxSeq) {
+                        clearFx();
+                    }
+                }, 2000);
             };
         
             /* ---------- 渲染：林分视图 ---------- */
@@ -2746,6 +2856,7 @@
              * 树垂直居中，幼苗和成树都能完整显示。
              */
             const drawTree = (card) => {
+                clearFx();
                 const tree = core.generateTree(Object.assign(cardToParams(card), {lod: "detail", withSoil: true}));
                 const b = tree.bounds;
                 const W = Math.max(320, Math.round(stage.clientWidth || 560));
@@ -2812,7 +2923,6 @@
                     ["叶量", card.leafTier],
                     ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],
                     ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],
-                    ["林分", card.fam || "—"],
                     ["词根", card.root || "—"],
                     ["语源", card.etym || "—"],
                     ["词缀", card.affix || "—"],
@@ -2944,6 +3054,9 @@
                 review.result = out;
                 review.picked = rating;
                 render();
+                if (mode === "review") {
+                    playFx(review && review.kind, out);
+                }
             };
         
             const renderReview = () => {
@@ -3455,11 +3568,13 @@
         
                 stage = h("div", "wf-stage");
                 canvas = h("div", "wf-canvas");
+                fxLayer = h("div", "wf-fx-layer");
                 hotLayer = h("div", "wf-hot-layer");
                 labelLayer = h("div", "wf-label-layer");
                 tip = h("div", "wf-tip");
                 tip.hidden = true;
                 stage.appendChild(canvas);
+                stage.appendChild(fxLayer);
                 stage.appendChild(hotLayer);
                 stage.appendChild(labelLayer);
                 stage.appendChild(tip);

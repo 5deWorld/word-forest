@@ -30,7 +30,11 @@ const makeEl = (tag) => {
         children: [],
         attrs: {},
         dataset: {},
-        style: {},
+        style: {
+            setProperty(k, v) { this[k] = v; },
+            getPropertyValue(k) { return this[k] || ""; },
+            removeProperty(k) { delete this[k]; },
+        },
         hidden: false,
         disabled: false,
         title: "",
@@ -738,6 +742,84 @@ await check("施肥：填错掉叶、不升级、施肥次数不涨", async () =
     eq(store.data.ledger.fert, 1, "答错也是一次有效施肥，次数照记");
     eq(plugin.saves, savesBefore + 1, "答错也落盘（调度状态变了：明天再来）");
     assert(textOf(byClass(host, "wf-info")[0]).includes("没记住"), "应给出答错反馈");
+});
+
+/* ---------- 浇水 / 施肥动画：纯外观，不参与调度 ---------- */
+
+await check("动画：浇水后落水滴、树有反馈，且不改调度", async () => {
+    const {host, store, plugin} = await plantAndOpenDetail();
+    const word = detailWord(host);
+    const card = Object.values(store.data.cards).find((c) => c.word === word);
+    const savesBefore = plugin.saves;
+
+    buttonByText(host, "浇水").click();
+    await tick();
+    const info = byClass(host, "wf-info")[0];
+    const right = byClass(info, "wf-quiz-opt").find((b) => b._text === srs.senseOf(card));
+    right.click();
+    await tick();
+
+    const stage = byClass(host, "wf-stage")[0];
+    assert(stage._classes.has("wf-fx--water"), "浇水后应有水滴动画类");
+    assert(stage._classes.has("wf-fx--grow"), "答对应有生长动画类");
+    assert(byClass(host, "wf-fx-drop").length > 0, "特效层应有水滴");
+    const tool = byClass(host, "wf-fx-tool")[0];
+    assert(tool, "浇水应出现洒水壶");
+    assert(tool.children.some((c) => c.tagName === "svg"), "洒水壶应是 SVG 图形");
+    const drop = byClass(host, "wf-fx-drop")[0];
+    assert(drop.style.getPropertyValue("--sx"), "水滴应有独立轨迹参数");
+    eq(plugin.saves, savesBefore + 1, "动画不应额外落盘");
+    eq(store.data.cards[card.id].srs.reps, 1, "动画不应额外改复习记录");
+});
+
+await check("动画：答错只晃树不生长；回到详情后特效清走", async () => {
+    const {host, store} = await plantAndOpenDetail();
+    const word = detailWord(host);
+    const card = Object.values(store.data.cards).find((c) => c.word === word);
+    buttonByText(host, "浇水").click();
+    await tick();
+    const info = byClass(host, "wf-info")[0];
+    const wrong = byClass(info, "wf-quiz-opt").find((b) => b._text !== srs.senseOf(card));
+    assert(wrong, "应有错误选项");
+    wrong.click();
+    await tick();
+
+    const stage = byClass(host, "wf-stage")[0];
+    assert(stage._classes.has("wf-fx--water"), "答错也有浇水特效");
+    assert(stage._classes.has("wf-fx--wilt"), "答错应是晃树（wilt），不是生长");
+    assert(!stage._classes.has("wf-fx--grow"), "答错不应有生长动画");
+
+    buttonByText(byClass(host, "wf-info")[0], "看看这棵树").click();
+    await tick();
+    assert(!byClass(host, "wf-stage")[0]._classes.has("wf-fx--water"), "回详情应清掉特效类");
+    eq(byClass(host, "wf-fx-drop").length, 0, "回详情应清掉水滴节点");
+    eq(byClass(host, "wf-fx-tool").length, 0, "回详情应清掉洒水壶");
+});
+
+await check("动画：施肥后飘微粒，特效不改施肥计数", async () => {
+    const {host, store, plugin} = await plantAndOpenDetail();
+    const word = detailWord(host);
+    const card = Object.values(store.data.cards).find((c) => c.word === word);
+    const savesBefore = plugin.saves;
+
+    buttonByText(host, "施肥").click();
+    await tick();
+    const info = byClass(host, "wf-info")[0];
+    const q = srs.buildFillQuiz(card, {}, T0);
+    const input = byClass(info, "wf-fill-input")[0];
+    input.value = q.answer;
+    input.dispatch("input");
+    buttonByText(info, "提交").click();
+    await tick();
+
+    const stage = byClass(host, "wf-stage")[0];
+    assert(stage._classes.has("wf-fx--fert"), "施肥后应有养分动画类");
+    assert(stage._classes.has("wf-fx--grow"), "答对应有生长动画类");
+    assert(byClass(host, "wf-fx-mote").length > 0, "特效层应有微粒");
+    const bag = byClass(host, "wf-fx-tool")[0];
+    assert(bag && bag.children.some((c) => c.tagName === "svg"), "施肥应出现肥料袋 SVG");
+    eq(plugin.saves, savesBefore + 1, "动画不应额外落盘");
+    eq(store.data.ledger.fert, 1, "施肥次数仍只记一次");
 });
 
 /* ---------- 回归：详情返回后分页不应错位 ---------- */
