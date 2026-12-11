@@ -106,4 +106,12 @@ node plugin/tools/make-preview.mjs   # 重新生成预览图 preview.png
 - AtomGit：https://atomgit.com/muji_a/word-forest
 - 插件名 `word-forest`，显示名「词林」，当前版本见 `plugin/plugin.json`。
 
-许可证：本仓库代码见仓库声明；思源相关组件遵循其各自上游许可证。本地的 `siyuan/` 是参考用的源码快照（已被 git 忽略），不参与插件构建。
+## 许可证
+
+本项目以 **GNU Affero 通用公共许可证 v3.0（AGPL-3.0）** 发布，全文见 [LICENSE](LICENSE)，与思源本体保持一致。
+
+简单说：你可以自由使用、修改、再分发；但如果修改后的版本对外提供网络服务，必须同样以 AGPL-3.0 开源并提供完整源码。
+
+Copyright (C) 2026 muji_a
+
+思源相关组件与第三方依赖遵循其各自上游许可证。本地的 `siyuan/` 是参考用的源码快照（已被 git 忽略），不参与插件构建。
