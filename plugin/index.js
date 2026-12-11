@@ -1721,14 +1721,19 @@
           const yOff=rowH[0]+4;                // 远景行：树冠必须完整落在画布内（曾因 yOff 过小被顶边裁掉）
           const gy=Math.round(yOff-0.45*rowH[0]);   // 地平线：远景树冠探出地平线之上
           let H=Math.round(yOff+ys[R-1]+26);
-          /* 给定目标高度时，把缺口摊进各行的行距 —— 只拉开树的上下间隔，不放大树本身。
-             铺满整块面板：上面的 4 行只占 90px，下面一大片白；拉到 targetH 后每行之间留白变大，
-             整片面板都成为树园。遮挡只会变好（行距变大），冠宽 / 重叠 / 出界都不受影响。 */
-          if(targetH>0&&H<targetH&&R>1){
-            const extra=(targetH-H)/(R-1);
-            for(let i=0;i<gaps.length;i++)gaps[i]+=extra;
-            ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
-            H=Math.round(yOff+ys[R-1]+26);
+          /* 园区尺寸固定：给定高度时画布严格等于它，不随内容 / 遮挡迭代浮动。
+             一台电脑上插件面板高度是定数，园区没有理由每次重新算尺寸 —— 只让树苗的排布
+             随成长变化。做法是按当前行距总跨度与目标跨度的比例整体缩放 gaps：只改行的上下
+             间隔，不改树本身大小；比原来「缺口均摊」多了收缩方向，遮挡迭代顶出来的高度
+             也能拉回目标内。R=1 时没有行距可摊，保持自然高度。 */
+          if(targetH>0&&R>1){
+            const span=ys[R-1],budget=targetH-yOff-26;
+            if(span>0&&budget>0){
+              const f=budget/span;
+              for(let i=0;i<gaps.length;i++)gaps[i]*=f;
+              ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
+            }
+            H=Math.round(targetH);
           }
           slots.forEach(s=>{
             const it=s.it,f=rowF(R,s.r);
@@ -2489,6 +2494,12 @@
             let footEl = null;
             let previewEl = null;
             let scanBtn = null;
+            let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满
+            let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘
+            /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，
+               园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到
+               面板真的变了（用户改 dock 大小）才重测。树苗成长导致的排布变化仍每次重算。 */
+            let gardenSize = null;  // {width, height}
         
             let page = 1;
             let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习
@@ -2499,7 +2510,8 @@
             /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
             let pending = null;
             let scanning = false;
-            /** 复习卡状态：{cardId, quiz, revealed, picked, result}。提交答案前不碰 store。 */
+            /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。
+             *  kind='water' 浇水（认识/回忆），'fert' 施肥（单词填空）—— 题型不同，调度同一套。 */
             let review = null;
         
             /* ---------- 数据来源 ---------- */
@@ -2564,13 +2576,27 @@
                 return Math.max(240, Math.round(box - chrome - padding - gaps - 4));
             };
         
+            /**
+             * 园区尺寸：首次测量后缓存复用。面板高度没变就不重测 —— 翻页、详情往返、
+             * 浇水复习都不该让园区尺寸浮动，只有树的排布随成长变化。
+             */
+            const measureGarden = () => {
+                if (!gardenSize) {
+                    gardenSize = {
+                        width: Math.max(320, Math.round(stage.clientWidth || 560)),
+                        height: stageHeight(),
+                    };
+                }
+                return gardenSize;
+            };
+        
             const renderStand = () => {
                 const {list} = cards();
                 const s = store.data.settings || {};
-                const width = Math.max(320, Math.round(stage.clientWidth || 560));
+                const size = measureGarden();
                 const model = buildStand(list, {
-                    width,
-                    height: stageHeight(),
+                    width: size.width,
+                    height: size.height,
                     autoPage: s.autoPage !== false,
                     pageSize: +s.pageSize || 0,
                     page,
@@ -2609,15 +2635,8 @@
                 });
                 hotLayer.replaceChildren(frag);
         
-                /* 标签：只标最近一行（放不下的由悬停补） */
-                const lf = document.createDocumentFragment();
-                model.labels.forEach((l) => {
-                    const d = h("div", "wf-label", l.text);
-                    d.style.left = l.x + "px";
-                    d.style.top = l.y + "px";
-                    lf.appendChild(d);
-                });
-                labelLayer.replaceChildren(lf);
+                /* 林分视图不显示树对应的文字/字母标签；单词靠悬停提示与点击详情查看 */
+                labelLayer.replaceChildren();
         
                 renderPager(model);
                 renderMetrics(model);
@@ -2757,8 +2776,9 @@
                 labelLayer.replaceChildren();
                 tip.hidden = true;
                 stage.classList.remove("wf-dim");
-                pagerEl.hidden = true;
-                metricsEl.replaceChildren();
+                /* 页脚保持林分态的 DOM 与高度：stageHeight() 要在返回林分时读 footEl.offsetHeight。
+                   这里若把分页栏 hidden、指标清空，页脚高度会缩水，返回后 solvePageSize 重算出
+                   不同的每页树数，页码就变了。改为由 render() 用 CSS 类整体隐藏（保留布局高度）。 */
             };
         
             /** 浇水状态的人话（不暴露天数 —— 方案 §6.1）。 */
@@ -2851,8 +2871,16 @@
                 water.type = "button";
                 water.disabled = !own;
                 water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";
-                water.addEventListener("click", () => startReview(card));
+                water.addEventListener("click", () => startReview(card, "water"));
                 actions.appendChild(water);
+        
+                /* 施肥 = 填空复习（单词挖空，把空填好）。与浇水共用防刷规则，题型不同。 */
+                const fert = h("button", "wf-btn", st === "new" || st === "due" ? "施肥" : "再填一次");
+                fert.type = "button";
+                fert.disabled = !own;
+                fert.title = own ? "施肥就是拼写复习：把单词里挖掉的一段填上" : "示例词表不能施肥 —— 先种下自己的词";
+                fert.addEventListener("click", () => startReview(card, "fert"));
+                actions.appendChild(fert);
         
                 if (DOC_ID_RE.test(card.id)) {
                     const open = h("button", "wf-btn", "打开词卡文档");
@@ -2871,15 +2899,20 @@
              * 出题。**提交答案之前不碰 store** —— 题只是摆在面板上。
              * 出不了题（没有释义栏 / 园里没有别的词当干扰项）就明说，不编题。
              */
-            const startReview = (card) => {
-                const quiz = srs.buildQuiz(card, store.data.cards || {}, today());
+            const startReview = (card, kind) => {
+                kind = kind === "fert" ? "fert" : "water";
+                const quiz = kind === "fert"
+                    ? srs.buildFillQuiz(card, store.data.cards || {}, today())
+                    : srs.buildQuiz(card, store.data.cards || {}, today());
                 if (!quiz.ok) {
                     showMessage(quiz.reason === "noSense"
                         ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"
-                        : "园里没有别的词可以当干扰项，先多种几棵再来", 5000, "error");
+                        : quiz.reason === "noDistractor"
+                            ? "园里没有别的词可以当干扰项，先多种几棵再来"
+                            : "这个词挖不出唯一的空 —— 换个词试试", 5000, "error");
                     return;
                 }
-                review = {cardId: card.id, quiz, revealed: false, picked: null, result: null};
+                review = {cardId: card.id, kind, quiz, revealed: false, picked: null, result: null, input: ""};
                 mode = "review";
                 render();
             };
@@ -2900,7 +2933,8 @@
                 if (out.effective) {
                     store.data.cards[card.id] = out.card;
                     store.data.ledger = store.data.ledger || {water: 0, fert: 0, fruits: []};
-                    store.data.ledger.water = (store.data.ledger.water | 0) + 1;
+                    const key = review.kind === "fert" ? "fert" : "water";
+                    store.data.ledger[key] = (store.data.ledger[key] | 0) + 1;
                     try {
                         await store.save();
                     } catch (e) {
@@ -2927,22 +2961,25 @@
                 infoEl.replaceChildren();
                 infoEl.hidden = false;
         
+                const isFert = review.kind === "fert";
                 const box = h("div", "wf-quiz");
-                box.appendChild(h("div", "wf-quiz-title", "浇水 · " + q.type));
+                box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));
                 box.appendChild(h("div", "wf-quiz-note", "答对才让树变化。"));
         
                 if (review.result) {
                     const out = review.result;
                     const eff = out.effects;
-                    box.appendChild(h("div", "wf-quiz-prompt", q.type === "认识" ? q.word : q.prompt));
-                    if (q.type === "认识") {
+                    box.appendChild(h("div", "wf-quiz-prompt", isFert ? q.prompt : (q.type === "认识" ? q.word : q.prompt)));
+                    if (isFert) {
+                        box.appendChild(h("div", "wf-quiz-answer", "填：" + q.answer + " → " + q.word));
+                    } else if (q.type === "认识") {
                         box.appendChild(h("div", "wf-quiz-answer", "释义：" + q.answer));
                     } else {
                         box.appendChild(h("div", "wf-quiz-answer", "词形：" + q.word + (q.ipa ? "  " + q.ipa : "")));
                     }
                     const right = review.picked >= srs.RATE.HAZY;
                     box.appendChild(h("div", "wf-quiz-result" + (right ? " wf-quiz-result--ok" : " wf-quiz-result--bad"),
-                        resultText(out)));
+                        resultText(out, isFert)));
                     const actions = h("div", "wf-actions");
                     const again = h("button", "wf-btn wf-btn--primary", "看看这棵树");
                     again.type = "button";
@@ -2968,7 +3005,47 @@
                     return;
                 }
         
-                if (q.type === "认识") {
+                if (isFert) {
+                    /* 填空：词形挖掉一段，填回去。提示给词性与释义，音标作为辅助。 */
+                    box.appendChild(h("div", "wf-quiz-word wf-quiz-mask", q.prompt));
+                    if (q.pos) {
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
+                    }
+                    if (q.hint) {
+                        const hint = q.hint.length > 90 ? q.hint.slice(0, 89) + "…" : q.hint;
+                        box.appendChild(h("div", "wf-quiz-sub", hint));
+                    }
+                    if (q.ipa) {
+                        box.appendChild(h("div", "wf-quiz-sub", q.ipa));
+                    }
+                    const input = h("input", "wf-fill-input");
+                    input.type = "text";
+                    input.placeholder = "填入挖掉的 " + q.blanks + " 个字母";
+                    input.autocomplete = "off";
+                    input.spellcheck = false;
+                    input.value = review.input || "";
+                    input.addEventListener("input", () => {
+                        review.input = input.value;
+                    });
+                    const go = () => {
+                        const inputEl = box.querySelector(".wf-fill-input");
+                        const val = inputEl ? inputEl.value : (review.input || "");
+                        const right = srs.checkFill(q, val);
+                        submitReview(right ? srs.RATE.GOOD : srs.RATE.LOST);
+                    };
+                    input.addEventListener("keydown", (e) => {
+                        if (e.key === "Enter") {
+                            go();
+                        }
+                    });
+                    box.appendChild(input);
+                    const bar = h("div", "wf-actions");
+                    const ok = h("button", "wf-btn wf-btn--primary", "提交");
+                    ok.type = "button";
+                    ok.addEventListener("click", go);
+                    bar.appendChild(ok);
+                    box.appendChild(bar);
+                } else if (q.type === "认识") {
                     box.appendChild(h("div", "wf-quiz-word", q.word));
                     if (q.pos) {
                         box.appendChild(h("div", "wf-quiz-sub", q.pos));
@@ -3013,7 +3090,7 @@
                 }
         
                 const quit = h("div", "wf-actions");
-                const cancel = h("button", "wf-btn", "不浇了");
+                const cancel = h("button", "wf-btn", isFert ? "不填了" : "不浇了");
                 cancel.type = "button";
                 cancel.addEventListener("click", () => {
                     const id = review.cardId;
@@ -3029,11 +3106,12 @@
             };
         
             /** 结算结果的人话。不暴露天数（§6.1），只说阶段 / 叶量怎么变。 */
-            const resultText = (out) => {
+            const resultText = (out, isFert) => {
                 if (!out.effective) {
                     return out.reason === "today"
-                        ? "今天已经浇过这棵树了 —— 再练不会让它长高（同日重复复习不改变调度）。"
-                        : "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变。";
+                        ? (isFert ? "今天已经施过肥了" : "今天已经浇过这棵树了")
+                            + " —— 再练不会让它长高（同日重复复习不改变调度）。"
+                        : "还没到复习的时候 —— 提前复习不会缩短间隔，树不变。";
                 }
                 const e = out.effects;
                 if (e.rating < srs.RATE.HAZY) {
@@ -3054,9 +3132,18 @@
                 }
                 renderStatus();
                 const isPreview = mode === "preview" && pending;
+                const quietFoot = mode === "detail" || mode === "review";
                 previewEl.hidden = !isPreview;
                 stage.hidden = !!isPreview;
                 footEl.hidden = !!isPreview;
+                /* 详情/复习时隐藏页脚，但用 visibility 而非 display:none 保留布局高度 ——
+                   stageHeight() 依赖 footEl.offsetHeight 求画布高度，页脚高度一缩水，返回林分后
+                   分页求解就会变，页码跟着错。 */
+                if (quietFoot && !isPreview) {
+                    footEl.classList.add("wf-foot--quiet");
+                } else {
+                    footEl.classList.remove("wf-foot--quiet");
+                }
                 if (isPreview) {
                     infoEl.hidden = true;
                     renderPreview();
@@ -3395,19 +3482,58 @@
         
                 element.replaceChildren(root);
                 render();
+        
+                /* 首帧：能读到高度就直接铺满；读不到就交给 ResizeObserver 在布局就绪那一刻补绘。
+                   两条路都走 ensureStandFits 的去重，不会重复渲染。 */
+                ensureStandFits();
+                if (typeof ResizeObserver !== "undefined") {
+                    ro = new ResizeObserver(() => ensureStandFits());
+                    ro.observe(root);
+                }
                 return root;
+            };
+        
+            /**
+             * 面板高度一就绪就按真实高度重绘林分。
+             * mount 那一刻 root.clientHeight 常为 0（dock 还没量好），stageHeight() 退回 0，
+             * 求解器只能画自然高度的几行。这里等到布局稳定再绘一次，用户看到的「第一帧」
+             * 就是铺满整块面板的版本，而不是先薄薄几行再跳变。
+             */
+            const ensureStandFits = () => {
+                if (!root || mode !== "stand") {
+                    return;
+                }
+                const h = Math.round(root.clientHeight || 0);
+                const w = Math.max(320, Math.round(stage.clientWidth || 560));
+                const changed = h !== lastFittedH || !gardenSize || w !== gardenSize.width;
+                if (!h || !changed) {
+                    return;
+                }
+                lastFittedH = h;
+                /* 面板真的变了尺寸（首次就绪 / 用户拖 dock）：丢弃旧园区尺寸，下一次绘制重测。
+                   翻页与详情往返不会走到这里（h 没变），园区缓存保持不动。 */
+                gardenSize = null;
+                clearTimeout(resizeTimer);
+                render();
             };
         
             const resize = () => {
                 if (!root || mode !== "stand") {
                     return;
                 }
+                /* dock 报尺寸变化时给浏览器一帧完成布局；但首次拿到高度要立刻铺满 */
                 clearTimeout(resizeTimer);
-                resizeTimer = setTimeout(render, 120);
+                resizeTimer = setTimeout(ensureStandFits, 20);
             };
         
             const destroy = () => {
                 clearTimeout(resizeTimer);
+                if (ro) {
+                    ro.disconnect();
+                    ro = null;
+                }
+                lastFittedH = 0;
+                gardenSize = null;
                 pending = null;
                 review = null;
                 if (root && root.parentNode) {
@@ -4876,6 +5002,92 @@
             };
         };
         
+        /* ---------- 施肥：单词填空（§10 拼写题的 MVP 形式） ---------- */
+        
+        const TYPE_FILL = "填空";
+        
+        /**
+         * 找出词形里可以被挖掉的连续字母段。
+         *
+         * 两条规矩：
+         *   · 挖掉的那一段在整词里只能出现一次 —— 否则「banana 挖 ana」有两个位置，答案不唯一；
+         *   · 优先保留每段的首尾字母当锚点（至少看得出是哪个词），实在没候选才放宽。
+         *
+         * 含空格的短语按字母段分别处理：空格 / 连字符原样留在提示里（"fig_re out"）。
+         */
+        const fillCandidates = (word, keepEdges) => {
+            const lower = word.toLowerCase();
+            const out = [];
+            const re = /[A-Za-z]+/g;
+            let m;
+            while ((m = re.exec(word)) !== null) {
+                const s = m.index, e = s + m[0].length, L = e - s;
+                if (L < 2) {
+                    continue;
+                }
+                /* 挖空不超过整段的一半：至少留一半字母当提示，别出现 b___k 这种几乎全空的题 */
+                const maxLen = Math.max(1, Math.min(3, Math.floor(L / 2)));
+                for (let len = 1; len <= maxLen; len++) {
+                    for (let start = s; start + len <= e; start++) {
+                        if (keepEdges && L > 2 && (start === s || start + len === e)) {
+                            continue;
+                        }
+                        const frag = word.slice(start, start + len);
+                        let count = 0, at = lower.indexOf(frag.toLowerCase());
+                        while (at >= 0) {
+                            count++;
+                            at = lower.indexOf(frag.toLowerCase(), at + 1);
+                        }
+                        if (count === 1) {
+                            out.push({start, len, frag});
+                        }
+                    }
+                }
+            }
+            return out;
+        };
+        
+        /**
+         * 给一张卡出填空题。答案唯一（见 fillCandidates），同一天同一张卡的题稳定。
+         *
+         * @returns {{ok: boolean, reason?: string, type?, word?, prompt?, answer?, blanks?, hint?, ipa?}}
+         *   ok=false 时 reason 是 noWord（没有可用词形）或 noFill（词太短 / 字母重复，挖不出唯一空）。
+         */
+        const buildFillQuiz = (card, allCards, today) => {
+            const word = String((card && card.word) || "").trim();
+            if (!word) {
+                return {ok: false, reason: "noWord"};
+            }
+            /* 严格候选优先；没有再放宽到允许挖首尾，但唯一解这条不让 */
+            const cands = fillCandidates(word, true);
+            const pool = cands.length ? cands : fillCandidates(word, false);
+            if (!pool.length) {
+                return {ok: false, reason: "noFill"};
+            }
+            const r = srsOf(card);
+            const rnd = rngOf(String(card.id || card.word) + "|fill|" + (r.reps + r.lapses) + "|" + (today || ""));
+            const pick = pool[Math.min(pool.length - 1, Math.floor(rnd() * pool.length))];
+            return {
+                ok: true,
+                type: TYPE_FILL,
+                word,
+                pos: card.pos || "",
+                prompt: word.slice(0, pick.start) + "___".slice(0, pick.len) + word.slice(pick.start + pick.len),
+                answer: pick.frag,
+                blanks: pick.len,
+                hint: senseOf(card),
+                ipa: ((card && card.text) || {}).ipa || "",
+            };
+        };
+        
+        /** 判填空答案：忽略大小写与空白（短语挖的也是一段连续字母，不含空格）。 */
+        const checkFill = (quiz, input) => {
+            if (!quiz || !quiz.ok || quiz.type !== TYPE_FILL) {
+                return false;
+            }
+            return normText(quiz.answer).toLowerCase() === normText(String(input == null ? "" : input)).toLowerCase();
+        };
+        
         module.exports = {
             newSrs,
             srsOf,
@@ -4890,9 +5102,12 @@
             applyReview,
             TYPE_RECOGNIZE,
             TYPE_RECALL,
+            TYPE_FILL,
             pickType,
             senseOf,
             buildQuiz,
+            buildFillQuiz,
+            checkFill,
         };
     };
 
@@ -5178,18 +5393,8 @@
             /* 关键：按 y 全局排序后绘制 —— 否则会出现「远景盖住近景」的遮挡错误 */
             trees.sort((a, b) => a.y - b.y || a.x - b.x);
         
-            /* 标签：只标最近一行，按文字实际宽度贪心避让，放不下就不放（悬停可看） */
-            const near = trees.filter((t) => t.row === L.R - 1).sort((a, b) => a.x - b.x);
-            let lastX = -1e9;
-            near.forEach((t) => {
-                const txt = t.info.word.length > 15 ? t.info.word.slice(0, 14) + "…" : t.info.word;
-                const half = txt.length * 3.5 + 4;
-                if (t.x - lastX < half * 2 + 6) {
-                    return;
-                }
-                lastX = t.x;
-                labels.push({x: clamp(t.x, half + 2, W - half - 2), y: t.y + 11 * u, text: txt, sub: ""});
-            });
+            /* 林分视图不显示单词文字/字母标签：树就是树，悬停或点开才看词。
+               labels 字段保留为空数组，兼容下游对模型结构的预期。 */
         
             /* 地下菌丝：只连同排同族的近邻（方案 §13.1：只连水平距离 ≤ 150px 的近邻） */
             if (opt.mycelium !== false) {

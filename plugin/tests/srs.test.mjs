@@ -271,6 +271,62 @@ check("出题：选项文本过长会截断", () => {
     assert(out.options.every((o) => o.text.length <= 90), "选项不应超过 90 字");
 });
 
+/* ---------- 施肥：填空出题 ---------- */
+
+check("填空：答案唯一，提示能拼回原词", () => {
+    const words = ["appetizing", "banana", "level", "figure out", "ex", "apt"];
+    words.forEach((w) => {
+        const q = srs.buildFillQuiz(card(w), {}, T0);
+        assert(q.ok, w + " 应该能出题：" + (q.reason || ""));
+        eq(q.type, srs.TYPE_FILL, "题型应为填空");
+        eq(q.prompt.length, w.length, "提示长度应与原词一致（空格 / 连字符保留）");
+        /* 把提示里的下划线换成答案，必须还原原词 */
+        let first = q.prompt.indexOf("_");
+        let last = q.prompt.lastIndexOf("_");
+        const rebuilt = q.prompt.slice(0, first) + q.answer + q.prompt.slice(last + 1);
+        eq(rebuilt, w, w + " 的挖空位置应能还原原词");
+        /* 挖掉的片段在整词里只能出现一次 */
+        const lower = w.toLowerCase();
+        let count = 0, at = lower.indexOf(q.answer.toLowerCase());
+        while (at >= 0) {
+            count++;
+            at = lower.indexOf(q.answer.toLowerCase(), at + 1);
+        }
+        eq(count, 1, w + " 的答案应唯一，实际出现 " + count + " 次");
+    });
+});
+
+check("填空：判定忽略大小写与空白", () => {
+    const q = srs.buildFillQuiz(card("appetizing"), {}, T0);
+    assert(srs.checkFill(q, q.answer), "原样答案应判对");
+    assert(srs.checkFill(q, q.answer.toUpperCase()), "大小写不应影响判定");
+    assert(srs.checkFill(q, " " + q.answer + " "), "首尾空白不应影响判定");
+    assert(!srs.checkFill(q, "wrong"), "错答案应判错");
+    assert(!srs.checkFill(q, ""), "空答案应判错");
+    assert(!srs.checkFill({ok: false}, "x"), "无效题目不应判对");
+});
+
+check("填空：同一天同一张卡的题稳定", () => {
+    const c = card("delectable");
+    const a = srs.buildFillQuiz(c, {}, T0);
+    const b = srs.buildFillQuiz(c, {}, T0);
+    eq({prompt: a.prompt, answer: a.answer}, {prompt: b.prompt, answer: b.answer}, "同日同题应一致");
+});
+
+check("填空：没有词形时明确出不了题", () => {
+    const q = srs.buildFillQuiz(card(""), {}, T0);
+    eq(q, {ok: false, reason: "noWord"}, "空词形应给 noWord");
+});
+
+check("填空：只挖到一半以内，至少留一半字母当提示", () => {
+    ["appetizing", "flavorful", "delectable", "yummy", "tasty"].forEach((w) => {
+        const q = srs.buildFillQuiz(card(w), {}, T0);
+        assert(q.blanks <= Math.ceil(w.length / 2), w + " 挖空不应超过一半：" + q.blanks);
+        assert(q.prompt.replace(/_/g, "").length >= Math.floor(w.length / 2),
+            w + " 提示字母不应少于一半");
+    });
+});
+
 /* ------------------------------------------------------------------ */
 
 console.log("复习调度与出题：" + pass + " 项通过，" + fails.length + " 项失败");

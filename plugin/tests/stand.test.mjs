@@ -114,6 +114,11 @@ check("buildStand：模型结构完整", () => {
     assert(m.hotspots.length === m.trees.length, "热区数应等于树数");
 });
 
+check("buildStand：林分视图不生成单词文字标签", () => {
+    const m = buildStand(cards, base);
+    assert(Array.isArray(m.labels) && m.labels.length === 0, "labels 应为空（单词靠悬停/详情查看）");
+});
+
 check("buildStand：确定性（同输入必同输出）", () => {
     const a = stable(buildStand(cards, base));
     const b = stable(buildStand(cards, base));
@@ -273,6 +278,32 @@ check("目标高度：自动分页一页放得下整批树，行数随高度增�
     assert(short.paging.per <= tall.paging.per, "面板越高，每页应放得下越多树");
     assert(tall.paging.per >= many.length, "700px 高的面板应一页放下 300 棵树，实际 " + tall.paging.per);
     assert(tall.metrics.rows > short.metrics.rows, "更高的面板行数应更多");
+});
+
+/* ---------- 园区尺寸固定 ---------- */
+check("园区尺寸固定：画布高度严格等于目标，不随内容浮动", () => {
+    const many = [];
+    for (let i = 0; i < 300; i++) {
+        many.push(emptyCard("fix" + i, "doc-fix" + i));
+    }
+    for (const H of [300, 500, 700, 800]) {
+        const m = buildStand(many, {width: 720, height: H, autoPage: false, pageSize: 300, page: 1});
+        assert(m.h === H, "画布高度应严格等于目标 " + H + "，实际 " + m.h);
+        assert(m.metrics.out === 0 && m.metrics.cut === 0, "钉死高度后不应出界/裁切（H=" + H + "）");
+        assert(m.metrics.minVis >= 0.33, "钉死高度后后排仍应露出（H=" + H + "，vis=" + m.metrics.minVis + "）");
+    }
+});
+
+check("园区尺寸固定：内容多少不改画布，只改树的排布", () => {
+    const mk = (n) => {
+        const arr = [];
+        for (let i = 0; i < n; i++) arr.push(emptyCard("n" + i, "doc-n" + i));
+        return buildStand(arr, {width: 720, height: 700, autoPage: false, pageSize: 700, page: 1});
+    };
+    const few = mk(20), many = mk(300);
+    assert(few.h === 700 && many.h === 700, "20 棵与 300 棵的画布高度都应固定为 700");
+    assert(many.metrics.rows > few.metrics.rows, "树多的应排更多行（排布随内容变）");
+    assert(Math.abs(many.metrics.crown - few.metrics.crown) < 4, "树苗大小不应因内容多少而变");
 });
 
 /* ---------- 指标 ---------- */

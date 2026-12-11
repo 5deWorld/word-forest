@@ -1434,14 +1434,19 @@ function layoutForest(items,W,opt){
   const yOff=rowH[0]+4;                // 远景行：树冠必须完整落在画布内（曾因 yOff 过小被顶边裁掉）
   const gy=Math.round(yOff-0.45*rowH[0]);   // 地平线：远景树冠探出地平线之上
   let H=Math.round(yOff+ys[R-1]+26);
-  /* 给定目标高度时，把缺口摊进各行的行距 —— 只拉开树的上下间隔，不放大树本身。
-     铺满整块面板：上面的 4 行只占 90px，下面一大片白；拉到 targetH 后每行之间留白变大，
-     整片面板都成为树园。遮挡只会变好（行距变大），冠宽 / 重叠 / 出界都不受影响。 */
-  if(targetH>0&&H<targetH&&R>1){
-    const extra=(targetH-H)/(R-1);
-    for(let i=0;i<gaps.length;i++)gaps[i]+=extra;
-    ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
-    H=Math.round(yOff+ys[R-1]+26);
+  /* 园区尺寸固定：给定高度时画布严格等于它，不随内容 / 遮挡迭代浮动。
+     一台电脑上插件面板高度是定数，园区没有理由每次重新算尺寸 —— 只让树苗的排布
+     随成长变化。做法是按当前行距总跨度与目标跨度的比例整体缩放 gaps：只改行的上下
+     间隔，不改树本身大小；比原来「缺口均摊」多了收缩方向，遮挡迭代顶出来的高度
+     也能拉回目标内。R=1 时没有行距可摊，保持自然高度。 */
+  if(targetH>0&&R>1){
+    const span=ys[R-1],budget=targetH-yOff-26;
+    if(span>0&&budget>0){
+      const f=budget/span;
+      for(let i=0;i<gaps.length;i++)gaps[i]*=f;
+      ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
+    }
+    H=Math.round(targetH);
   }
   slots.forEach(s=>{
     const it=s.it,f=rowF(R,s.r);

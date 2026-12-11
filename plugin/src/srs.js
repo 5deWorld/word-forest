@@ -368,6 +368,92 @@ const buildQuiz = (card, allCards, today) => {
     };
 };
 
+/* ---------- 施肥：单词填空（§10 拼写题的 MVP 形式） ---------- */
+
+const TYPE_FILL = "填空";
+
+/**
+ * 找出词形里可以被挖掉的连续字母段。
+ *
+ * 两条规矩：
+ *   · 挖掉的那一段在整词里只能出现一次 —— 否则「banana 挖 ana」有两个位置，答案不唯一；
+ *   · 优先保留每段的首尾字母当锚点（至少看得出是哪个词），实在没候选才放宽。
+ *
+ * 含空格的短语按字母段分别处理：空格 / 连字符原样留在提示里（"fig_re out"）。
+ */
+const fillCandidates = (word, keepEdges) => {
+    const lower = word.toLowerCase();
+    const out = [];
+    const re = /[A-Za-z]+/g;
+    let m;
+    while ((m = re.exec(word)) !== null) {
+        const s = m.index, e = s + m[0].length, L = e - s;
+        if (L < 2) {
+            continue;
+        }
+        /* 挖空不超过整段的一半：至少留一半字母当提示，别出现 b___k 这种几乎全空的题 */
+        const maxLen = Math.max(1, Math.min(3, Math.floor(L / 2)));
+        for (let len = 1; len <= maxLen; len++) {
+            for (let start = s; start + len <= e; start++) {
+                if (keepEdges && L > 2 && (start === s || start + len === e)) {
+                    continue;
+                }
+                const frag = word.slice(start, start + len);
+                let count = 0, at = lower.indexOf(frag.toLowerCase());
+                while (at >= 0) {
+                    count++;
+                    at = lower.indexOf(frag.toLowerCase(), at + 1);
+                }
+                if (count === 1) {
+                    out.push({start, len, frag});
+                }
+            }
+        }
+    }
+    return out;
+};
+
+/**
+ * 给一张卡出填空题。答案唯一（见 fillCandidates），同一天同一张卡的题稳定。
+ *
+ * @returns {{ok: boolean, reason?: string, type?, word?, prompt?, answer?, blanks?, hint?, ipa?}}
+ *   ok=false 时 reason 是 noWord（没有可用词形）或 noFill（词太短 / 字母重复，挖不出唯一空）。
+ */
+const buildFillQuiz = (card, allCards, today) => {
+    const word = String((card && card.word) || "").trim();
+    if (!word) {
+        return {ok: false, reason: "noWord"};
+    }
+    /* 严格候选优先；没有再放宽到允许挖首尾，但唯一解这条不让 */
+    const cands = fillCandidates(word, true);
+    const pool = cands.length ? cands : fillCandidates(word, false);
+    if (!pool.length) {
+        return {ok: false, reason: "noFill"};
+    }
+    const r = srsOf(card);
+    const rnd = rngOf(String(card.id || card.word) + "|fill|" + (r.reps + r.lapses) + "|" + (today || ""));
+    const pick = pool[Math.min(pool.length - 1, Math.floor(rnd() * pool.length))];
+    return {
+        ok: true,
+        type: TYPE_FILL,
+        word,
+        pos: card.pos || "",
+        prompt: word.slice(0, pick.start) + "___".slice(0, pick.len) + word.slice(pick.start + pick.len),
+        answer: pick.frag,
+        blanks: pick.len,
+        hint: senseOf(card),
+        ipa: ((card && card.text) || {}).ipa || "",
+    };
+};
+
+/** 判填空答案：忽略大小写与空白（短语挖的也是一段连续字母，不含空格）。 */
+const checkFill = (quiz, input) => {
+    if (!quiz || !quiz.ok || quiz.type !== TYPE_FILL) {
+        return false;
+    }
+    return normText(quiz.answer).toLowerCase() === normText(String(input == null ? "" : input)).toLowerCase();
+};
+
 module.exports = {
     newSrs,
     srsOf,
@@ -382,7 +468,10 @@ module.exports = {
     applyReview,
     TYPE_RECOGNIZE,
     TYPE_RECALL,
+    TYPE_FILL,
     pickType,
     senseOf,
     buildQuiz,
+    buildFillQuiz,
+    checkFill,
 };

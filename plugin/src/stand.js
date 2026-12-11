@@ -278,18 +278,8 @@ const buildStand = (cards, opt) => {
     /* 关键：按 y 全局排序后绘制 —— 否则会出现「远景盖住近景」的遮挡错误 */
     trees.sort((a, b) => a.y - b.y || a.x - b.x);
 
-    /* 标签：只标最近一行，按文字实际宽度贪心避让，放不下就不放（悬停可看） */
-    const near = trees.filter((t) => t.row === L.R - 1).sort((a, b) => a.x - b.x);
-    let lastX = -1e9;
-    near.forEach((t) => {
-        const txt = t.info.word.length > 15 ? t.info.word.slice(0, 14) + "…" : t.info.word;
-        const half = txt.length * 3.5 + 4;
-        if (t.x - lastX < half * 2 + 6) {
-            return;
-        }
-        lastX = t.x;
-        labels.push({x: clamp(t.x, half + 2, W - half - 2), y: t.y + 11 * u, text: txt, sub: ""});
-    });
+    /* 林分视图不显示单词文字/字母标签：树就是树，悬停或点开才看词。
+       labels 字段保留为空数组，兼容下游对模型结构的预期。 */
 
     /* 地下菌丝：只连同排同族的近邻（方案 §13.1：只连水平距离 ≤ 150px 的近邻） */
     if (opt.mycelium !== false) {

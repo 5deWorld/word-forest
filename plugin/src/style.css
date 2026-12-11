@@ -330,6 +330,20 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    /* 林分画布铺满面板后可能比内容区略高（求解器为遮挡留的行距），若页脚跟着内容流走，
+       翻页按钮就得往下滚才看得到。sticky 把它钉在面板底部，始终可见。 */
+    position: sticky;
+    bottom: -12px;           /* 抵消面板下内边距，贴住可视区底边 */
+    z-index: 6;
+    padding: 6px 0 4px;
+    background: var(--b3-theme-background);
+    border-top: 1px solid var(--b3-border-color);
+}
+
+/* 详情/复习时隐藏页脚但保留它的布局高度（visibility 不占 display 的流程除外）——
+   stageHeight() 用 footEl.offsetHeight 反推画布高度，页脚高度一变，返回林分后分页就会错位。 */
+.wf-foot--quiet {
+    visibility: hidden;
 }
 
 .wf-pager {
@@ -483,6 +497,30 @@
 .wf-quiz-sub {
     font-size: 12px;
     color: var(--b3-theme-on-surface-light);
+}
+
+/* 填空：挖空的词形，下划线用等宽字体让空位一目了然 */
+.wf-quiz-mask {
+    font-family: var(--b3-font-family-code, monospace);
+    letter-spacing: 2px;
+}
+
+.wf-fill-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 4px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-size: 16px;
+    font-family: var(--b3-font-family-code, monospace);
+    letter-spacing: 1px;
+}
+
+.wf-fill-input:focus {
+    outline: 2px solid var(--b3-theme-primary-light);
+    outline-offset: -1px;
 }
 
 .wf-quiz-answer {

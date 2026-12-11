@@ -35,6 +35,8 @@ const makeEl = (tag) => {
         disabled: false,
         title: "",
         type: "",
+        clientHeight: 0,
+        offsetHeight: 0,
         _text: "",
         listeners: {},
         _classes: new Set(),
@@ -435,7 +437,7 @@ await check("详情：种下后能看到解析出来的释义", async () => {
  * 现在按树的实际包围盒排版 —— 幼苗和成树都必须完整落在画布里。
  */
 const core = require(join(pluginDir, "src", "core.js"));
-const {cardToParams} = require(join(pluginDir, "src", "cards.js"));
+const {cardToParams, emptyCard} = require(join(pluginDir, "src", "cards.js"));
 
 /** 进详情后把画布与树的落位量出来。 */
 const measureDetail = async (stageName) => {
@@ -662,6 +664,196 @@ await check("浇水：没有释义栏的卡出不了题，不写盘", async () =
     eq(plugin.saves, saves, "出不了题时不应落盘");
     assert(messages.some((m) => m.type === "error" && m.msg.includes("解释栏")), "应提示去补释义：" + JSON.stringify(messages));
     assert(byClass(host, "wf-quiz").length === 0, "不应出现复习卡");
+});
+
+/* ---------- 施肥：填空流程 ---------- */
+
+await check("施肥：详情页有入口，示例词表禁用", async () => {
+    const {host} = await mountPanel();
+    byClass(host, "wf-hot")[0].click();
+    await tick();
+    const fert = buttonByText(host, "施肥");
+    assert(fert, "详情页应有施肥按钮");
+    assert(fert.disabled === true, "示例词表下施肥应禁用");
+});
+
+await check("施肥：出填空题，提交前不写盘", async () => {
+    const {host, store, plugin} = await plantAndOpenDetail();
+    const savesBefore = plugin.saves;
+    buttonByText(host, "施肥").click();
+    await tick();
+
+    const info = byClass(host, "wf-info")[0];
+    assert(textOf(info).includes("施肥 · 填空"), "应进入填空流程：" + textOf(info));
+    assert(byClass(info, "wf-fill-input").length === 1, "应有填空输入框");
+    eq(plugin.saves, savesBefore, "出题阶段不应落盘");
+    eq(Object.values(store.data.cards).every((c) => !c.srs || !c.srs.reps), true, "提交前不应有复习记录");
+});
+
+await check("施肥：填对才生效 —— 落盘、阶段前进、施肥次数 +1", async () => {
+    const {host, store, plugin} = await plantAndOpenDetail();
+    const word = detailWord(host);
+    const card = Object.values(store.data.cards).find((c) => c.word === word);
+    const savesBefore = plugin.saves;
+
+    buttonByText(host, "施肥").click();
+    await tick();
+    const info = byClass(host, "wf-info")[0];
+    const q = srs.buildFillQuiz(card, {}, T0);
+    const input = byClass(info, "wf-fill-input")[0];
+    input.value = q.answer;
+    input.dispatch("input");
+    buttonByText(info, "提交").click();
+    await tick();
+
+    const after = store.data.cards[card.id];
+    eq(after.stage, "幼苗", "填对后发芽 → 幼苗");
+    eq(after.srs.reps, 1, "记一次成功复习");
+    eq(store.data.ledger.fert, 1, "施肥次数跨词累计");
+    eq(store.data.ledger.water, 0, "浇水次数不应被算进去");
+    eq(plugin.saves, savesBefore + 1, "应落盘一次");
+    assert(textOf(byClass(host, "wf-info")[0]).includes("答对了"), "应给出答对反馈");
+});
+
+await check("施肥：填错掉叶、不升级、施肥次数不涨", async () => {
+    const {host, store, plugin} = await plantAndOpenDetail();
+    const word = detailWord(host);
+    const card = Object.values(store.data.cards).find((c) => c.word === word);
+    const savesBefore = plugin.saves;
+
+    buttonByText(host, "施肥").click();
+    await tick();
+    const info = byClass(host, "wf-info")[0];
+    const q = srs.buildFillQuiz(card, {}, T0);
+    const input = byClass(info, "wf-fill-input")[0];
+    input.value = "___wrong___";
+    input.dispatch("input");
+    buttonByText(info, "提交").click();
+    await tick();
+
+    const after = store.data.cards[card.id];
+    eq(after.stage, "发芽", "填错不升级");
+    eq(after.srs.lapses, 1, "记一次答错");
+    /* 答错也改变调度（明天再来），算一次有效复习 —— 与浇水答错口径一致 */
+    eq(store.data.ledger.fert, 1, "答错也是一次有效施肥，次数照记");
+    eq(plugin.saves, savesBefore + 1, "答错也落盘（调度状态变了：明天再来）");
+    assert(textOf(byClass(host, "wf-info")[0]).includes("没记住"), "应给出答错反馈");
+});
+
+/* ---------- 回归：详情返回后分页不应错位 ---------- */
+
+await check("回归：进详情不清空页脚，返回后页码不变", async () => {
+    const {host, store, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+
+    const metrics = byClass(host, "wf-metrics")[0];
+    const foot = byClass(host, "wf-foot")[0];
+    const pagerText = () => textOf(byClass(host, "wf-pager")[0]);
+    const before = pagerText();
+    const metricCount = metrics.children.length;
+    assert(metricCount > 0, "林分态应有指标");
+    assert(!foot._classes.has("wf-foot--quiet"), "林分态页脚不应隐藏");
+
+    byClass(host, "wf-hot")[0].click();
+    await tick();
+    /* 关键不变量：详情态不能清空指标、不能给页脚 display:none ——
+       二者都会让 footEl.offsetHeight 缩水，stageHeight() 重算画布高度后分页就会错。 */
+    assert(metrics.children.length === metricCount, "进详情不应清空指标栏（页脚高度须稳定）");
+    assert(foot._classes.has("wf-foot--quiet"), "详情态页脚应加 quiet 类（visibility 隐藏，保留高度）");
+
+    buttonByText(host, "返回林分").click();
+    await tick();
+    assert(!foot._classes.has("wf-foot--quiet"), "返回林分后页脚应恢复");
+    eq(pagerText(), before, "返回林分后页码信息应与进入详情前一致");
+});
+
+/* ---------- 回归：布局就绪后按真实高度重绘（首帧不留在几行） ---------- */
+
+await check("回归：面板高度就绪后立即重绘林分铺满", async () => {
+    const {host, store, panel} = await mountPanel();
+    /* 20 棵树才会排多行 —— 铺满逻辑要求 R>1（几棵幼苗不该被硬拉开） */
+    for (let i = 0; i < 20; i++) {
+        store.data.cards["id" + i] = emptyCard("w" + i, "d" + i);
+    }
+    panel.render();
+
+    const root = host.children[0];
+    const svgOf = () => byClass(host, "wf-canvas")[0].children[0];
+    /* 挂载时 clientHeight=0 → 自然高度（4 行，矮画布） */
+    const thinH = +svgOf().attrs.height;
+    assert(thinH < 200, "布局未就绪时应是自然高度：" + thinH);
+
+    /* 模拟 dock 布局完成：面板高度变成 900，resize 回调应立刻按真实高度重绘。
+       旧行为要等 onLayoutReady 的 await store.load() 才补绘，这里不经过它。 */
+    root.clientHeight = 900;
+    panel.resize();
+    await tick();
+    const fullH = +svgOf().attrs.height;
+    assert(fullH > thinH + 300, "布局就绪后画布应铺满（" + thinH + " → " + fullH + "）");
+
+    /* 同一高度重复 resize 不应重复求解（lastFittedH 去重） */
+    const again = svgOf();
+    panel.resize();
+    await tick();
+    assert(svgOf() === again, "高度未变不应重建画布");
+});
+
+/* ---------- 回归：园区尺寸固定（翻页/详情往返不重测、不重建画布） ---------- */
+
+await check("回归：园区尺寸固定，翻页只改内容不改画布高度", async () => {
+    const {host, store, panel} = await mountPanel();
+    for (let i = 0; i < 40; i++) {
+        store.data.cards["id" + i] = emptyCard("w" + i, "d" + i);
+    }
+    const root = host.children[0];
+    root.clientHeight = 900;
+    panel.resize();
+    await tick();
+
+    const svgOf = () => byClass(host, "wf-canvas")[0].children[0];
+    const h1 = +svgOf().attrs.height;
+    assert(h1 > 400, "应先按面板高度铺满，实际 " + h1);
+
+    /* 强制每页 10 棵，制造多页 */
+    store.data.settings.pageSize = 10;
+    store.data.settings.autoPage = false;
+    panel.render();
+    await tick();
+    const beforeTurn = svgOf();
+    const next = buttonByText(host, "›");
+    assert(next && !next.disabled, "应有下一页按钮");
+    next.click();
+    await tick();
+    const afterTurn = svgOf();
+    assert(+afterTurn.attrs.height === h1, "翻页后画布高度应不变（" + h1 + " → " + afterTurn.attrs.height + "）");
+    assert(byClass(host, "wf-page")[0]._text.indexOf("2 /") === 0, "应翻到第 2 页");
+});
+
+await check("回归：面板尺寸不变时，详情往返复用同一园区尺寸", async () => {
+    const {host, store, panel} = await mountPanel();
+    for (let i = 0; i < 20; i++) {
+        store.data.cards["id" + i] = emptyCard("w" + i, "d" + i);
+    }
+    const root = host.children[0];
+    root.clientHeight = 900;
+    panel.resize();
+    await tick();
+
+    const svgOf = () => byClass(host, "wf-canvas")[0].children[0];
+    const h1 = +svgOf().attrs.height;
+    const firstTree = byClass(host, "wf-hot")[0];
+    firstTree.click();
+    await tick();
+    const back = buttonByText(host, "返回");
+    assert(back, "详情页应有返回按钮");
+    back.click();
+    await tick();
+    assert(+svgOf().attrs.height === h1, "详情往返后画布高度应不变（" + h1 + " → " + svgOf().attrs.height + "）");
 });
 
 /* ------------------------------------------------------------------ */
