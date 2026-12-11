@@ -1,5 +1,9 @@
 # 词林 · Word Forest
 
+<p align="center">
+  <img src="icon.png" alt="词林图标" width="96" height="96">
+</p>
+
 ![词林预览](preview.png)
 
 **在思源里种一片词林：每个单词是一棵树，复习是浇水，逾期会落叶枯萎。**

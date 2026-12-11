@@ -4,6 +4,7 @@
   "url": "https://github.com/5deWorld/word-forest",
   "version": "1.0.0",
   "minAppVersion": "3.8.0",
+  "icon": "icon.png",
   "backends": [
     "all"
   ],
