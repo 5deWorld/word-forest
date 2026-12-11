@@ -4,7 +4,7 @@
 
 设计依据：仓库根目录的《词林-游戏设计方案.md》；形态与渲染的试验场：`prototype/tree-generator.html`。
 
-**词卡模板**：本插件专门配合思源模板 [word-forest-wordcard](https://github.com/5deWorld/word-forest-wordcard) 使用。该模板定义了词卡的栏位结构与填写规范，是解析器识别词卡的"输入契约"；按它建卡后，才能被本插件扫描并种成树、用于浇水 / 施肥复习。模板正在准备上架思源集市，此前可从仓库取用。
+**词卡模板**：本插件专门配合思源模板 [word-forest-wordcard](https://github.com/5deWorld/word-forest-wordcard) 使用。该模板定义了词卡的栏位结构与填写规范，是解析器识别词卡的"输入契约"；按它建卡后，才能被本插件扫描并种成树、用于浇水 / 施肥复习。模板上架集市 PR 已提交并通过流水线检查，等待合入；此前可从仓库取用。
 
 ## 当前状态（里程碑一 + 浇水 / 施肥复习）
 
@@ -203,13 +203,17 @@ CRC32 自己算一张表。时间戳固定，所以同样的输入产出逐字�
 
 ## 安装到思源
 
-**方式一：手动安装插件（推荐）**
+**方式一：从集市安装（推荐）**
+
+插件已上架思源集市：思源 → 设置 → 集市 → 插件，搜索「**词林**」→ 安装 → 在「已下载」里打开开关。后续新版本也会通过集市推送更新。
+
+**方式二：手动安装插件**
 
 1. `node build.mjs` 生成 `package.zip`
 2. 思源 → 设置 → 集市 → 已下载 → **手动安装插件**（安装包安装），选这个 `package.zip`
 3. 在「已下载」里打开「词林」的开关
 
-**方式二：直接放目录**（开发期）
+**方式三：直接放目录**（开发期）
 
 把 `plugin.json` / `index.js` / `index.css` / `README.md` 复制到工作空间的
 `data/plugins/word-forest/`，重启思源后启用。也可以软链接整个 `plugin/` 目录：
@@ -221,13 +225,16 @@ New-Item -ItemType Junction -Path "$env:USERPROFILE\SiYuan\data\plugins\word-for
 
 改完源码后要重启思源，或先禁用再启用插件才会重新加载。
 
-## 上架集市（以后要发布时）
+## 版本发布
+
+插件已在 [社区集市仓库](https://github.com/siyuan-note/bazaar) 的 `plugins.txt` 中登记（`5deWorld/word-forest`），已在集市上架，用户可直接在集市搜索「词林」安装与更新。
+
+发布新版本：
 
 1. 提升 `plugin.json` 的 `version`（semver）
 2. `node build.mjs` 生成 `package.zip`
 3. 在 GitHub 上创建 Release，Tag 用版本号（如 `v1.0.0`），把 `package.zip` 作为附件上传
-4. 首次发布还要向 [社区集市仓库](https://github.com/siyuan-note/bazaar) 提 PR：
-   在根目录 `plugins.txt` 加一行 `5deWorld/word-forest`
+4. 集市会自动索引新版本，无需再提 PR；只有换维护者或首次上架才需要改 `plugins.txt`
 
 集市读取的是 GitHub 的 **Latest Release**，预发布（pre-release）不会被读到。
 注意 `name` 必须与仓库名一致（`word-forest` ✓），语言键用 BCP 47（`zh-CN`，不是 `zh_CN`）。
