@@ -16,6 +16,7 @@ const files = [
     "core-parity.mjs",
     "parser.test.mjs",
     "plant.test.mjs",
+    "watch.test.mjs",
     "srs.test.mjs",
     "panel.test.mjs",
     "stand.test.mjs",

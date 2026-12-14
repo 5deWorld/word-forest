@@ -121,6 +121,8 @@ const D1 = "20260101000001-aaaaaaa";   // analyze
 const D2 = "20260101000002-bbbbbbb";   // analysis
 const D3 = "20260101000003-ccccccc";   // figure out（短语）
 const D4 = "20260101000004-ddddddd";   // A（分组，应跳过）
+const D5 = "20260101000005-eeeeeee";   // 监听到的新词
+const D6 = "20260101000006-fffffff";   // 新建的中文占位文档（不是词卡）
 
 const docs = [];
 const blocks = [];
@@ -337,6 +339,118 @@ await check("取消预览：不写盘，回到林分", async () => {
     assert(byClass(host, "wf-preview")[0].hidden === true, "预览页应收起");
 });
 
+await check("监听新词：提示后确认才种下，确认前不写盘", async () => {
+    const {host, store, plugin, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    docs.push({id: D5, content: "normal", hpath: "/英语/单词/N/normal", tag: "", box: BOX});
+    addCard(D5, "解释", "v. 规范");
+
+    await panel.onGardenChange([{kind: "create", id: D5, path: "/英语/单词/N/" + D5 + ".sy", box: BOX}]);
+    eq(Object.keys(store.data.cards).length, 0, "提示期间不应写入词卡");
+    eq(plugin.saves, 0, "提示期间不应保存");
+    const chip = byClass(host, "wf-badge--new")[0];
+    assert(chip, "状态栏应出现新词提示");
+    assert(textOf(chip).includes("1 棵"), "提示应报出新词棵数：" + textOf(chip));
+    assert(messages.some((m) => m.type === "info" && m.msg.includes("1 棵新树")), "应弹出提示");
+
+    chip.click();
+    await tick();
+    assert(byClass(host, "wf-preview")[0].hidden === false, "点提示应进预览页");
+    assert(buttonByText(host, "确认种下 4 棵"), "预览应含 3 张旧卡 + 1 张新卡");
+    buttonByText(host, "确认种下").click();
+    await tick();
+    eq(Object.keys(store.data.cards).sort(), [D1, D2, D3, D5].sort(), "确认后才写入新卡");
+    eq(plugin.saves, 1, "确认后保存一次");
+    eq(byClass(host, "wf-badge--new").length, 0, "种下后提示应消失");
+});
+
+await check("监听新词：新文档不是词卡时不提示、不写盘", async () => {
+    const {host, store, plugin, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    docs.push({id: D6, content: "单词分类", hpath: "/英语/单词/单词分类", tag: "", box: BOX});
+
+    await panel.onGardenChange([{kind: "create", id: D6, path: "/英语/单词/" + D6 + ".sy", box: BOX}]);
+    eq(byClass(host, "wf-badge--new").length, 0, "中文占位文档不该提示");
+    eq(messages.length, 0, "不该弹提示");
+    eq(plugin.saves, 0, "不该写盘");
+});
+
+await check("监听新词：已有待确认预览时不覆盖", async () => {
+    const {host, store, plugin, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    docs.push({id: D5, content: "normal", hpath: "/英语/单词/N/normal", tag: "", box: BOX});
+    addCard(D5, "解释", "v. 规范");
+
+    await panel.onGardenChange([{kind: "create", id: D5, path: "/英语/单词/N/" + D5 + ".sy", box: BOX}]);
+    assert(buttonByText(host, "确认种下 3 棵"), "用户正在看的预览不该被后台结果替换");
+    eq(byClass(host, "wf-badge--new").length, 0, "不该叠加提示");
+    eq(plugin.saves, 0, "不该写盘");
+});
+
+await check("监听新词：没选园目录时安静跳过", async () => {
+    const {host, store, plugin, panel} = await mountPanel();
+    docs.push({id: D5, content: "normal", hpath: "/英语/单词/N/normal", tag: "", box: BOX});
+    addCard(D5, "解释", "v. 规范");
+
+    await panel.onGardenChange([{kind: "create", id: D5, path: "/英语/单词/N/" + D5 + ".sy", box: BOX}]);
+    eq(store.data.garden, null, "园目录不该被改动");
+    eq(byClass(host, "wf-badge--new").length, 0, "不该提示");
+    eq(plugin.saves, 0, "不该写盘");
+});
+
+await check("监听修改：提示词卡变化，确认后更新形态但保留复习进度", async () => {
+    const {host, store, plugin, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    store.data.cards[D1].stage = "成材";
+
+    const p = blocks.find((b) => b.id === D1.slice(0, 14) + "-h000001p");
+    p.content = p.markdown = "v. 深入分析";
+    await panel.onGardenChange([{kind: "change", id: D1, ids: [D1]}]);
+
+    eq(plugin.saves, 1, "提示期间不应写盘");
+    const chip = byClass(host, "wf-badge--new")[0];
+    assert(chip, "状态栏应出现变化提示");
+    assert(textOf(chip).includes("词卡变化 1 处"), "提示应写成变化：" + textOf(chip));
+    chip.click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+
+    assert(String(store.data.cards[D1].text.sense).includes("深入"), "形态应更新");
+    eq(store.data.cards[D1].stage, "成材", "复习进度应保留");
+    eq(plugin.saves, 2, "确认后保存一次");
+});
+
+await check("监听删除：树保留不变，只弹一条说明", async () => {
+    const {host, store, plugin, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    store.data.cards[D2].stage = "成材";
+
+    docs.splice(docs.findIndex((d) => d.id === D2), 1);
+    await panel.onGardenChange([{kind: "delete", id: D2, ids: [D2]}]);
+
+    eq(Object.keys(store.data.cards).sort(), [D1, D2, D3].sort(), "删文档不该删树");
+    eq(store.data.cards[D2].stage, "成材", "树的状态不该变");
+    eq(plugin.saves, 1, "不该写盘");
+    eq(byClass(host, "wf-badge--new").length, 0, "没有形态变化就不该提示确认");
+    assert(messages.some((m) => m.msg.includes("树保留不变")), "应告诉用户树留下了");
+});
+
 await check("扫描失败：报错、不写盘、回到林分", async () => {
     const {host, store, plugin, panel} = await mountPanel();
     store.data.garden = Object.assign({}, GARDEN);
@@ -394,7 +508,7 @@ await check("重扫：保留复习进度，只更新形态", async () => {
     eq(plugin.saves, 2, "两次确认各保存一次");
 });
 
-await check("重扫：园里删掉的卡随之移除", async () => {
+await check("重扫：文档删掉后树连同复习进度保留", async () => {
     const {host, store, panel} = await mountPanel();
     store.data.garden = Object.assign({}, GARDEN);
     panel.render();
@@ -403,16 +517,20 @@ await check("重扫：园里删掉的卡随之移除", async () => {
     buttonByText(host, "确认种下").click();
     await tick();
     eq(Object.keys(store.data.cards).length, 3, "先种 3 张");
+    store.data.cards[D2].stage = "成材";
+    store.data.cards[D2].pickedIdx = [1];
 
     /* 删掉 analysis 这张卡 */
     docs.splice(docs.findIndex((d) => d.id === D2), 1);
     buttonByText(host, "扫描预览").click();
     await tick();
-    assert(textOf(byClass(host, "wf-preview")[0]).includes("移除"), "预览应提示有卡要移除");
+    assert(textOf(byClass(host, "wf-preview")[0]).includes("园里已删（树保留）"), "预览应说明树会留下");
     buttonByText(host, "确认种下").click();
     await tick();
 
-    eq(Object.keys(store.data.cards).sort(), [D1, D3].sort(), "analysis 应被移除");
+    eq(Object.keys(store.data.cards).sort(), [D1, D2, D3].sort(), "analysis 的树应保留");
+    eq(store.data.cards[D2].stage, "成材", "复习阶段应保留");
+    eq(store.data.cards[D2].pickedIdx, [1], "已摘果应保留");
 });
 
 await check("详情：种下后能看到解析出来的释义", async () => {

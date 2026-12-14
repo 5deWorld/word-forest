@@ -2370,6 +2370,7 @@
         const {Plugin} = require("siyuan");
         const {createStore} = require("./store.js");
         const {createPanel} = require("./panel.js");
+        const {createWatcher} = require("./watch.js");
         
         const DOCK_TYPE = "word-forest";
         
@@ -2384,6 +2385,23 @@
             onload() {
                 this.store = createStore(this);
                 this.panel = null;
+                /* 面板没打开时听到的变化先攒着，等 dock 挂载后交给面板处理。 */
+                this.queuedChanges = [];
+                if (this.eventBus) {
+                    this.watcher = createWatcher({
+                        eventBus: this.eventBus,
+                        garden: () => this.store.data.garden,
+                        /* 改 / 删广播没有路径，靠已种下的卡片 ID 认领。 */
+                        cardIds: () => Object.keys(this.store.data.cards || {}),
+                        onNew: (batch) => {
+                            if (this.panel) {
+                                this.panel.onGardenChange(batch);
+                            } else {
+                                this.queuedChanges.push(...batch);
+                            }
+                        },
+                    });
+                }
         
                 this.addDock({
                     config: {
@@ -2397,6 +2415,11 @@
                     init: (custom) => {
                         this.panel = createPanel({store: this.store, app: this.app});
                         this.panel.mount(custom.element);
+                        if (this.queuedChanges.length) {
+                            const batch = this.queuedChanges;
+                            this.queuedChanges = [];
+                            this.panel.onGardenChange(batch);
+                        }
                     },
                     resize: () => {
                         if (this.panel) {
@@ -2425,6 +2448,11 @@
             }
         
             onunload() {
+                if (this.watcher) {
+                    this.watcher.destroy();
+                    this.watcher = null;
+                    this.queuedChanges = [];
+                }
                 if (this.panel) {
                     this.panel.destroy();
                     this.panel = null;
@@ -2435,1231 +2463,1310 @@
 
     /* ==================== src/panel.js ==================== */
     __mods["panel.js"] = function (module, exports, require) {
-        /**
-         * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情 + 浇水复习。
-         *
-         * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；
-         * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态 —— 除了浇水复习那一条路，
-         * 而那条路只调 srs.applyReview()，调度规则不在面板里另写一份。
-         *
-         * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。
-         * 里程碑二（浇水复习）：详情页点「浇水」→ 出题（认识 / 回忆）→ 答对才让树变化。
-         *
-         * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前
-         * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
-         */
-        const core = require("./core.js");
-        const {buildStand} = require("./stand.js");
-        const {sampleCards, cardToParams} = require("./cards.js");
-        const {listDocs, scanGarden} = require("./parser.js");
-        const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");
-        const srs = require("./srs.js");
-        const api = require("./api.js");
-        const {Dialog, showMessage, openTab} = require("siyuan");
-        
-        /** 思源文档 ID 的形状：20260203172307-865ooqk。示例词卡没有文档 ID，用它区分。 */
-        const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
-        
-        const h = (tag, cls, text) => {
-            const e = document.createElement(tag);
-            if (cls) {
-                e.className = cls;
-            }
-            if (text !== undefined && text !== null) {
-                e.textContent = String(text);
-            }
-            return e;
-        };
-        
-        /* 动画用的 SVG 小工具。纯装饰，不参与任何逻辑；测试桩里 createElementNS 会回落到假元素。 */
-        const SVG_NS = "http://www.w3.org/2000/svg";
-        const svgEl = (tag, attrs, kids) => {
-            const e = document.createElementNS(SVG_NS, tag);
-            if (attrs) {
-                Object.keys(attrs).forEach((k) => e.setAttribute(k, attrs[k]));
-            }
-            if (kids) {
-                kids.forEach((c) => e.appendChild(c));
-            }
-            return e;
-        };
-        
-        /** 一把倾斜的洒水壶：壶身 + 提手 + 壶嘴 + 花洒头。视角朝左，配 CSS 旋转成倾倒状。 */
-        const makeWateringCan = () => {
-            const stroke = "var(--b3-theme-on-surface, #3a6ea5)";
-            const g = svgEl("g", null, [
-                svgEl("path", {d: "M46 24 C46 2 84 2 84 24", fill: "none", stroke, "stroke-width": 5, "stroke-linecap": "round"}),
-                svgEl("rect", {x: 34, y: 26, width: 58, height: 54, rx: 10,
-                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
-                svgEl("rect", {x: 30, y: 20, width: 66, height: 10, rx: 5,
-                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
-                svgEl("path", {d: "M34 38 L4 26 L2 39 L34 60 Z",
-                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
-                svgEl("ellipse", {cx: 5, cy: 33, rx: 6, ry: 10, transform: "rotate(18 5 33)",
-                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
-            ]);
-            [[2, 29], [6, 28], [3, 35], [7, 34]].forEach(([cx, cy]) => {
-                g.appendChild(svgEl("circle", {cx, cy, r: 1.3, fill: "var(--b3-theme-surface, #fff)"}));
-            });
-            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [g]);
-        };
-        
-        /** 一袋肥料：梯形袋身 + 袋口 + NPK 标记，配 CSS 旋转成撒肥状。 */
-        const makeFertBag = () => {
-            const stroke = "var(--b3-theme-success, #5f9e77)";
-            const label = svgEl("text", {x: 58, y: 62, "text-anchor": "middle", "font-size": "17",
-                "font-weight": "bold", fill: "var(--b3-theme-surface, #fff)"});
-            label.textContent = "NPK";
-            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [
-                svgEl("path", {d: "M32 30 L86 30 L80 82 L38 82 Z",
-                    fill: "var(--b3-theme-success-light, #a8d5b5)", stroke, "stroke-width": 2}),
-                svgEl("rect", {x: 29, y: 23, width: 60, height: 9, rx: 3, fill: stroke}),
-                label,
-            ]);
-        };
-        
-        /**
-         * @param ctx {{store: Object, app: Object}}
-         */
-        const createPanel = (ctx) => {
-            const store = ctx.store;
-            const app = ctx.app;
-            /** 「今天」由外部注入（测试用），默认取本机日期。调度只看日期，不看时刻。 */
-            const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());
-        
-            let root = null;
-            let headEl = null;
-            let stage = null;
-            let canvas = null;
-            let hotLayer = null;
-            let labelLayer = null;
-            /* 浇水 / 施肥的动画层：只做视觉反馈，不参与调度、不碰 store。 */
-            let fxLayer = null;
-            let fxTimer = null;
-            let tip = null;
-            let statusEl = null;
-            let pagerEl = null;
-            let metricsEl = null;
-            let infoEl = null;
-            let footEl = null;
-            let previewEl = null;
-            let scanBtn = null;
-            let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满
-            let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘
-            /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，
-               园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到
-               面板真的变了（用户改 dock 大小）才重测。树苗成长导致的排布变化仍每次重算。 */
-            let gardenSize = null;  // {width, height}
-        
-            let page = 1;
-            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习
-            let detailCard = null;
-            let sampleCache = null;
-            let lastModel = null;
-            let resizeTimer = null;
-            /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
-            let pending = null;
-            let scanning = false;
-            /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。
-             *  kind='water' 浇水（认识/回忆），'fert' 施肥（单词填空）—— 题型不同，调度同一套。 */
-            let review = null;
-        
-            /* ---------- 数据来源 ---------- */
-        
-            const cards = () => {
-                const own = Object.values(store.data.cards || {});
-                if (own.length) {
-                    return {list: own, source: "garden"};
-                }
-                if (!sampleCache) {
-                    sampleCache = sampleCards();
-                }
-                return {list: sampleCache, source: "sample"};
-            };
-        
-            /** 按 ID 取当前那份卡（复习会换掉对象，所以每次都重新取，别缓存引用）。 */
-            const cardById = (id) => cards().list.find((c) => c.id === id);
-        
-            /* ---------- 渲染：状态栏 ---------- */
-        
-            const renderStatus = () => {
-                const {list, source} = cards();
-                const g = store.data.garden;
-                statusEl.replaceChildren();
-                if (source === "garden") {
-                    statusEl.appendChild(h("span", "wf-badge wf-badge--ok", "园"));
-                    const fresh = freshCount(store.data.cards || {});
-                    const tail = fresh === list.length
-                        ? " · 全部待复习（都还是幼苗）"
-                        : (fresh ? " · " + fresh + " 棵待复习" : "");
-                    statusEl.appendChild(h("span", "wf-status-text",
-                        (g ? g.name : "已选目录") + " · " + list.length + " 棵树" + tail));
-                } else {
-                    statusEl.appendChild(h("span", "wf-badge wf-badge--warn", "示例"));
-                    statusEl.appendChild(h("span", "wf-status-text",
-                        g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
-                            : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
-                }
-                if (scanBtn) {
-                    scanBtn.disabled = scanning || !g;
-                    scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
-                    scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";
-                }
-            };
-        
-            /* ---------- 浇水 / 施肥动画（纯外观，不参与调度） ---------- */
-        
-            const FX_CLASSES = ["wf-fx--water", "wf-fx--fert", "wf-fx--grow", "wf-fx--wilt"];
-            let fxSeq = 0;
-        
-            /** 清掉上一次动画残留。重绘树时也会调用，避免换树后还挂着水滴。 */
-            const clearFx = () => {
-                fxSeq++;
-                if (fxTimer) {
-                    clearTimeout(fxTimer);
-                    fxTimer = null;
-                }
-                if (fxLayer) {
-                    fxLayer.replaceChildren();
-                }
-                if (stage) {
-                    FX_CLASSES.forEach((c) => stage.classList.remove(c));
-                }
-            };
-        
-            /**
-             * 答题提交后播一段动画：洒水壶倾倒浇水 / 肥料袋撒肥，树轻微晃 / 长。
-             * 只在视觉层加 DOM 与 class —— 不改 card、store、srs，调度完全不受影响。
-             */
-            const playFx = (kind, out) => {
-                if (!fxLayer || !stage) {
-                    return;
-                }
-                clearFx();
-                const isFert = kind === "fert";
-                stage.classList.add(isFert ? "wf-fx--fert" : "wf-fx--water");
-                const right = !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);
-                stage.classList.add(right ? "wf-fx--grow" : "wf-fx--wilt");
-        
-                /* 壶 / 袋从右上探入并倾倒；停在树冠上方，动画结束自动退场。 */
-                const tool = h("div", "wf-fx-tool");
-                tool.appendChild(isFert ? makeFertBag() : makeWateringCan());
-                fxLayer.appendChild(tool);
-        
-                /* 从壶嘴洒出的水珠 / 从袋口撒出的颗粒：沿一段角度扇形飞出再落下。 */
-                const n = isFert ? 9 : 11;
-                for (let i = 0; i < n; i++) {
-                    const p = h("i", isFert ? "wf-fx-mote" : "wf-fx-drop");
-                    /* 每条粒子独享一条抛物线：方向、跨度、时长都错开，避免整齐地把水滴排成一列。 */
-                    const spread = (i - (n - 1) / 2) / (n - 1);      // -0.5 ~ 0.5
-                    /* 起点在壶嘴 / 袋口（位置由 CSS 的 --spout-x/--spout-y 跟着工具算），这里只加几像素散布。 */
-                    p.style.setProperty("--sx", (spread * 8).toFixed(1) + "px");
-                    p.style.setProperty("--bx", (spread * 10).toFixed(1) + "px");
-                    p.style.setProperty("--ex", (50 + spread * 12).toFixed(1) + "%");  // 终点：树冠内（略散）
-                    p.style.animationDelay = (0.42 + i * 0.075).toFixed(2) + "s";
-                    fxLayer.appendChild(p);
-                }
-                const mine = fxSeq;
-                fxTimer = setTimeout(() => {
-                    if (mine === fxSeq) {
-                        clearFx();
-                    }
-                }, 2000);
-            };
-        
-            /* ---------- 渲染：林分视图 ---------- */
-        
-            /**
-             * 量出舞台能占的高度：面板内容高度减去头 / 状态 / 底栏与内边距。
-             * 让求解器把林子铺满这块高度，而不是只画顶上 90px、下面一大片白。
-             * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。
-             */
-            const stageHeight = () => {
-                const box = root.clientHeight || 0;
-                if (!box) {
-                    return 0;
-                }
-                const chrome = (headEl ? headEl.offsetHeight : 0)
-                    + statusEl.offsetHeight + footEl.offsetHeight;
-                const padding = 22;   /* .wf-panel: padding 10px 12px 12px */
-                const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */
-                return Math.max(240, Math.round(box - chrome - padding - gaps - 4));
-            };
-        
-            /**
-             * 园区尺寸：首次测量后缓存复用。面板高度没变就不重测 —— 翻页、详情往返、
-             * 浇水复习都不该让园区尺寸浮动，只有树的排布随成长变化。
-             */
-            const measureGarden = () => {
-                if (!gardenSize) {
-                    gardenSize = {
-                        width: Math.max(320, Math.round(stage.clientWidth || 560)),
-                        height: stageHeight(),
-                    };
-                }
-                return gardenSize;
-            };
-        
-            const renderStand = () => {
-                const {list} = cards();
-                const s = store.data.settings || {};
-                const size = measureGarden();
-                const model = buildStand(list, {
-                    width: size.width,
-                    height: size.height,
-                    autoPage: s.autoPage !== false,
-                    pageSize: +s.pageSize || 0,
-                    page,
-                    aerial: s.aerial !== false,
-                    aerialK: s.aerialK == null ? 1 : +s.aerialK,
-                    lod: s.lod !== false,
-                    mycelium: s.mycelium !== false,
-                });
-                lastModel = model;
-                page = model.paging.page;
-        
-                canvas.replaceChildren(core.buildSVG(model, {merge: true}));
-        
-                /* 热区：按树冠包围盒；model.trees 已按 y 排序，所以近处的热区自然压在上层 */
-                const frag = document.createDocumentFragment();
-                const byId = new Map(model.trees.map((t) => [t.id, t]));
-                model.hotspots.forEach((hs) => {
-                    const t = byId.get(hs.id);
-                    if (!t) {
-                        return;
-                    }
-                    const b = h("button", "wf-hot");
-                    b.type = "button";
-                    b.dataset.id = hs.id;
-                    b.style.left = hs.x + "px";
-                    b.style.top = hs.y + "px";
-                    b.style.width = Math.max(8, hs.w) + "px";
-                    b.style.height = Math.max(8, hs.h) + "px";
-                    b.setAttribute("aria-label", t.info.word + "，" + t.info.stage);
-                    b.addEventListener("mouseenter", () => hover(hs.id, t));
-                    b.addEventListener("mouseleave", () => hover(null));
-                    b.addEventListener("focus", () => hover(hs.id, t));
-                    b.addEventListener("blur", () => hover(null));
-                    b.addEventListener("click", () => openDetail(t.info.cardId));
-                    frag.appendChild(b);
-                });
-                hotLayer.replaceChildren(frag);
-        
-                /* 林分视图不显示树对应的文字/字母标签；单词靠悬停提示与点击详情查看 */
-                labelLayer.replaceChildren();
-        
-                renderPager(model);
-                renderMetrics(model);
-                infoEl.hidden = true;
-                tip.hidden = true;
-                stage.classList.remove("wf-dim");
-            };
-        
-            const renderPager = (model) => {
-                const p = model.paging;
-                pagerEl.replaceChildren();
-                if (p.pages <= 1) {
-                    pagerEl.hidden = true;
-                    return;
-                }
-                pagerEl.hidden = false;
-                const prev = h("button", "wf-btn", "‹");
-                prev.type = "button";
-                prev.disabled = p.page <= 1;
-                prev.title = "上一页";
-                prev.addEventListener("click", () => {
-                    page = Math.max(1, p.page - 1);
-                    render();
-                });
-                const next = h("button", "wf-btn", "›");
-                next.type = "button";
-                next.disabled = p.page >= p.pages;
-                next.title = "下一页";
-                next.addEventListener("click", () => {
-                    page = Math.min(p.pages, p.page + 1);
-                    render();
-                });
-                pagerEl.appendChild(prev);
-                pagerEl.appendChild(h("span", "wf-page", p.page + " / " + p.pages + "（共 " + p.total + " 棵）"));
-                pagerEl.appendChild(next);
-            };
-        
-            const renderMetrics = (model) => {
-                const m = model.metrics;
-                metricsEl.replaceChildren();
-                if (!m) {
-                    return;
-                }
-                const items = [
-                    ["排数", m.rows],
-                    ["平均冠宽", Math.round(m.crown) + "px"],
-                    ["同排重叠", Math.round((m.avgOv || 0) * 100) + "%"],
-                    ["遮挡", Math.round((m.minVis || 0) * 100) + "%"],
-                ];
-                items.forEach(([k, v]) => {
-                    const d = h("span", "wf-metric");
-                    d.appendChild(h("span", "wf-metric-k", k));
-                    d.appendChild(h("span", "wf-metric-v", v));
-                    metricsEl.appendChild(d);
-                });
-                if (!m.legible) {
-                    /* 两种「不可辨」要分开说：排得太密（该少放几棵），还是树本身还小（幼苗） */
-                    const auto = model.paging && model.paging.auto;
-                    metricsEl.appendChild(h("span", "wf-metric wf-metric--warn",
-                        auto && auto.relaxed ? "树还小（多为幼苗），冠宽未达成树标准" : "树太密，已不可辨"));
-                }
-            };
-        
-            /* ---------- 悬停：高亮这一棵，其余压暗，浮出词形 ---------- */
-        
-            const hover = (id, t) => {
-                canvas.querySelectorAll("g.wf-on").forEach((g) => g.classList.remove("wf-on"));
-                if (!id) {
-                    stage.classList.remove("wf-dim");
-                    tip.hidden = true;
-                    return;
-                }
-                const g = canvas.querySelector('g[data-id="' + id + '"]');
-                if (g) {
-                    g.classList.add("wf-on");
-                }
-                stage.classList.add("wf-dim");
-                tip.replaceChildren();
-                tip.appendChild(h("span", "wf-tip-word", t.info.word));
-                tip.appendChild(h("span", "wf-tip-sub",
-                    [t.info.stage, t.info.pos, t.info.fam ? ("林分 " + t.info.fam) : ""].filter(Boolean).join(" · ")));
-                tip.hidden = false;
-            };
-        
-            /* ---------- 渲染：单树详情 ---------- */
-        
-            const openDetail = (cardId) => {
-                const card = cardById(cardId);
-                if (!card) {
-                    return;
-                }
-                mode = "detail";
-                detailCard = card;
-                review = null;
-                render();
-            };
-        
-            /**
-             * 把一棵树画进画布。
-             *
-             * 详情页按**这棵树的实际包围盒**排版，不用 core.viewDetail 的固定画布。
-             *
-             * 原型的 viewDetail 是给成树设计的：画布恒为 560×600，树固定摆在 y=520（画布底部）、
-             * 放大 4.4 倍。可刚种下的幼苗只有二十几个单位高，放大后仍缩在画布最下面那一条；
-             * 面板高度有限，.wf-stage 又是 flex 项会被压缩并裁掉溢出部分 —— 结果就是「点进去一片空白」。
-             * 所以这里自己量：画布宽取面板实际宽度，缩放让树高不超过上限、冠宽不超画布，
-             * 树垂直居中，幼苗和成树都能完整显示。
-             */
-            const drawTree = (card) => {
-                clearFx();
-                const tree = core.generateTree(Object.assign(cardToParams(card), {lod: "detail", withSoil: true}));
-                const b = tree.bounds;
-                const W = Math.max(320, Math.round(stage.clientWidth || 560));
-                const PAD_X = 24;
-                const PAD_Y = 20;
-                const MAX_H = 420;
-                const natW = Math.max(1, b.maxX - b.minX);
-                const natH = Math.max(1, b.maxY - b.minY);
-                const scale = Math.min((W - PAD_X * 2) / natW, MAX_H / natH);
-                const H = Math.round(natH * scale + PAD_Y * 2);
-                const model = {
-                    w: W,
-                    h: H,
-                    trees: [Object.assign(tree, {
-                        x: W / 2 - (b.minX + b.maxX) / 2 * scale,
-                        y: PAD_Y - b.minY * scale,
-                        scale,
-                        opacity: 1,
-                        id: "t0",
-                        info: {word: card.word, stage: card.stage, cardId: card.id},
-                    })],
-                    labels: [],
-                    hotspots: [],
-                    single: true,
-                };
-                canvas.replaceChildren(core.buildSVG(model, {merge: false}));
-                hotLayer.replaceChildren();
-                labelLayer.replaceChildren();
-                tip.hidden = true;
-                stage.classList.remove("wf-dim");
-                /* 页脚保持林分态的 DOM 与高度：stageHeight() 要在返回林分时读 footEl.offsetHeight。
-                   这里若把分页栏 hidden、指标清空，页脚高度会缩水，返回后 solvePageSize 重算出
-                   不同的每页树数，页码就变了。改为由 render() 用 CSS 类整体隐藏（保留布局高度）。 */
-            };
-        
-            /** 浇水状态的人话（不暴露天数 —— 方案 §6.1）。 */
-            const waterStateText = (card) => {
-                const st = srs.dueState(card, today());
-                if (st === "new") {
-                    return "今天可以浇（还没复习过）";
-                }
-                if (st === "due") {
-                    return "今天可以浇";
-                }
-                if (st === "today") {
-                    return "今天已经浇过 —— 再练不会让树长高（防刷：同日重复不改变调度）";
-                }
-                return "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变";
-            };
-        
-            const renderDetail = () => {
-                const card = cardById(detailCard.id) || detailCard;
-                detailCard = card;
-        
-                drawTree(card);
-        
-                infoEl.replaceChildren();
-                infoEl.hidden = false;
-                const rec = srs.srsOf(card);
-                const rows = [
-                    ["词形", card.word],
-                    ["词性", card.pos],
-                    ["阶段", card.stage],
-                    ["叶量", card.leafTier],
-                    ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],
-                    ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],
-                    ["词根", card.root || "—"],
-                    ["语源", card.etym || "—"],
-                    ["词缀", card.affix || "—"],
-                    ["复习", rec.reps + rec.lapses > 0
-                        ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")
-                        : "还没复习过"],
-                    ["浇水", waterStateText(card)],
-                ];
-                rows.forEach(([k, v]) => {
-                    const r = h("div", "wf-row");
-                    r.appendChild(h("span", "wf-row-k", k));
-                    r.appendChild(h("span", "wf-row-v", v));
-                    infoEl.appendChild(r);
-                });
-        
-                /* 解析出来的原文：种下之后才看得到（示例词表没有 text） */
-                const t = card.text || {};
-                const textRows = [];
-                if (t.ipa) {
-                    textRows.push(["音标", t.ipa]);
-                }
-                if (t.sense && t.sense.length) {
-                    textRows.push(["释义", t.sense.join("；")]);
-                }
-                if (t.memo) {
-                    textRows.push(["记忆", t.memo]);
-                }
-                if (t.collocation && t.collocation.length) {
-                    textRows.push(["搭配", t.collocation.slice(0, 4).join("；")]);
-                }
-                if (card.extra && card.extra.length) {
-                    textRows.push(["未识别", card.extra.map((e) => e.title).join("、")]);
-                }
-                textRows.forEach(([k, v]) => {
-                    const r = h("div", "wf-row wf-row--text");
-                    r.appendChild(h("span", "wf-row-k", k));
-                    r.appendChild(h("span", "wf-row-v", v));
-                    infoEl.appendChild(r);
-                });
-        
-                const actions = h("div", "wf-actions");
-                const back = h("button", "wf-btn", "返回林分");
-                back.type = "button";
-                back.addEventListener("click", () => {
-                    mode = "stand";
-                    detailCard = null;
-                    review = null;
-                    render();
-                });
-                actions.appendChild(back);
-        
-                /* 浇水 = 复习（方案 §16 MVP 第 4 条）。示例词表不是用户的词，不让浇。 */
-                const own = cards().source === "garden";
-                const st = srs.dueState(card, today());
-                const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");
-                water.type = "button";
-                water.disabled = !own;
-                water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";
-                water.addEventListener("click", () => startReview(card, "water"));
-                actions.appendChild(water);
-        
-                /* 施肥 = 填空复习（单词挖空，把空填好）。与浇水共用防刷规则，题型不同。 */
-                const fert = h("button", "wf-btn", st === "new" || st === "due" ? "施肥" : "再填一次");
-                fert.type = "button";
-                fert.disabled = !own;
-                fert.title = own ? "施肥就是拼写复习：把单词里挖掉的一段填上" : "示例词表不能施肥 —— 先种下自己的词";
-                fert.addEventListener("click", () => startReview(card, "fert"));
-                actions.appendChild(fert);
-        
-                if (DOC_ID_RE.test(card.id)) {
-                    const open = h("button", "wf-btn", "打开词卡文档");
-                    open.type = "button";
-                    open.addEventListener("click", () => {
-                        openTab({app, doc: {id: card.id}});
-                    });
-                    actions.appendChild(open);
-                }
-                infoEl.appendChild(actions);
-            };
-        
-            /* ---------- 浇水复习 ---------- */
-        
-            /**
-             * 出题。**提交答案之前不碰 store** —— 题只是摆在面板上。
-             * 出不了题（没有释义栏 / 园里没有别的词当干扰项）就明说，不编题。
-             */
-            const startReview = (card, kind) => {
-                kind = kind === "fert" ? "fert" : "water";
-                const quiz = kind === "fert"
-                    ? srs.buildFillQuiz(card, store.data.cards || {}, today())
-                    : srs.buildQuiz(card, store.data.cards || {}, today());
-                if (!quiz.ok) {
-                    showMessage(quiz.reason === "noSense"
-                        ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"
-                        : quiz.reason === "noDistractor"
-                            ? "园里没有别的词可以当干扰项，先多种几棵再来"
-                            : "这个词挖不出唯一的空 —— 换个词试试", 5000, "error");
-                    return;
-                }
-                review = {cardId: card.id, kind, quiz, revealed: false, picked: null, result: null, input: ""};
-                mode = "review";
-                render();
-            };
-        
-            /** 提交答案：结算 → 写回插件状态 → 落盘。调度规则全在 srs.applyReview() 里。 */
-            const submitReview = async (rating) => {
-                if (!review || review.result) {
-                    return;
-                }
-                const card = cardById(review.cardId);
-                if (!card) {
-                    review = null;
-                    mode = "stand";
-                    render();
-                    return;
-                }
-                const out = srs.applyReview(card, rating, today());
-                if (out.effective) {
-                    store.data.cards[card.id] = out.card;
-                    store.data.ledger = store.data.ledger || {water: 0, fert: 0, fruits: []};
-                    const key = review.kind === "fert" ? "fert" : "water";
-                    store.data.ledger[key] = (store.data.ledger[key] | 0) + 1;
-                    try {
-                        await store.save();
-                    } catch (e) {
-                        showMessage("保存失败：" + e.message, 6000, "error");
-                    }
-                }
-                review.result = out;
-                review.picked = rating;
-                render();
-                if (mode === "review") {
-                    playFx(review && review.kind, out);
-                }
-            };
-        
-            const renderReview = () => {
-                const card = cardById(review.cardId);
-                if (!card) {
-                    review = null;
-                    mode = "stand";
-                    renderStand();
-                    return;
-                }
-                /* 树上不显示词形；回忆题翻面前也不显示 —— 面板上的词形一律不画 */
-                drawTree(card);
-        
-                const q = review.quiz;
-                infoEl.replaceChildren();
-                infoEl.hidden = false;
-        
-                const isFert = review.kind === "fert";
-                const box = h("div", "wf-quiz");
-                box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));
-                box.appendChild(h("div", "wf-quiz-note", "答对才让树变化。"));
-        
-                if (review.result) {
-                    const out = review.result;
-                    const eff = out.effects;
-                    box.appendChild(h("div", "wf-quiz-prompt", isFert ? q.prompt : (q.type === "认识" ? q.word : q.prompt)));
-                    if (isFert) {
-                        box.appendChild(h("div", "wf-quiz-answer", "填：" + q.answer + " → " + q.word));
-                    } else if (q.type === "认识") {
-                        box.appendChild(h("div", "wf-quiz-answer", "释义：" + q.answer));
-                    } else {
-                        box.appendChild(h("div", "wf-quiz-answer", "词形：" + q.word + (q.ipa ? "  " + q.ipa : "")));
-                    }
-                    const right = review.picked >= srs.RATE.HAZY;
-                    box.appendChild(h("div", "wf-quiz-result" + (right ? " wf-quiz-result--ok" : " wf-quiz-result--bad"),
-                        resultText(out, isFert)));
-                    const actions = h("div", "wf-actions");
-                    const again = h("button", "wf-btn wf-btn--primary", "看看这棵树");
-                    again.type = "button";
-                    again.addEventListener("click", () => {
-                        const id = review.cardId;
-                        review = null;
-                        mode = "detail";
-                        detailCard = cardById(id);
-                        render();
-                    });
-                    actions.appendChild(again);
-                    const toStand = h("button", "wf-btn", "返回林分");
-                    toStand.type = "button";
-                    toStand.addEventListener("click", () => {
-                        review = null;
-                        mode = "stand";
-                        detailCard = null;
-                        render();
-                    });
-                    actions.appendChild(toStand);
-                    box.appendChild(actions);
-                    infoEl.appendChild(box);
-                    return;
-                }
-        
-                if (isFert) {
-                    /* 填空：词形挖掉一段，填回去。提示给词性与释义，音标作为辅助。 */
-                    box.appendChild(h("div", "wf-quiz-word wf-quiz-mask", q.prompt));
-                    if (q.pos) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
-                    }
-                    if (q.hint) {
-                        const hint = q.hint.length > 90 ? q.hint.slice(0, 89) + "…" : q.hint;
-                        box.appendChild(h("div", "wf-quiz-sub", hint));
-                    }
-                    if (q.ipa) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.ipa));
-                    }
-                    const input = h("input", "wf-fill-input");
-                    input.type = "text";
-                    input.placeholder = "填入挖掉的 " + q.blanks + " 个字母";
-                    input.autocomplete = "off";
-                    input.spellcheck = false;
-                    input.value = review.input || "";
-                    input.addEventListener("input", () => {
-                        review.input = input.value;
-                    });
-                    const go = () => {
-                        const inputEl = box.querySelector(".wf-fill-input");
-                        const val = inputEl ? inputEl.value : (review.input || "");
-                        const right = srs.checkFill(q, val);
-                        submitReview(right ? srs.RATE.GOOD : srs.RATE.LOST);
-                    };
-                    input.addEventListener("keydown", (e) => {
-                        if (e.key === "Enter") {
-                            go();
-                        }
-                    });
-                    box.appendChild(input);
-                    const bar = h("div", "wf-actions");
-                    const ok = h("button", "wf-btn wf-btn--primary", "提交");
-                    ok.type = "button";
-                    ok.addEventListener("click", go);
-                    bar.appendChild(ok);
-                    box.appendChild(bar);
-                } else if (q.type === "认识") {
-                    box.appendChild(h("div", "wf-quiz-word", q.word));
-                    if (q.pos) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
-                    }
-                    const list = h("div", "wf-quiz-options");
-                    q.options.forEach((opt) => {
-                        const b = h("button", "wf-quiz-opt", opt.text);
-                        b.type = "button";
-                        b.addEventListener("click", () => submitReview(opt.correct ? srs.RATE.GOOD : srs.RATE.LOST));
-                        list.appendChild(b);
-                    });
-                    box.appendChild(list);
-                } else {
-                    box.appendChild(h("div", "wf-quiz-prompt", q.prompt));
-                    if (q.pos) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
-                    }
-                    if (!review.revealed) {
-                        const flip = h("button", "wf-btn wf-btn--primary", "翻面");
-                        flip.type = "button";
-                        flip.addEventListener("click", () => {
-                            review.revealed = true;
-                            render();
-                        });
-                        const bar = h("div", "wf-actions");
-                        bar.appendChild(flip);
-                        box.appendChild(bar);
-                    } else {
-                        box.appendChild(h("div", "wf-quiz-word", q.word));
-                        if (q.ipa) {
-                            box.appendChild(h("div", "wf-quiz-sub", q.ipa));
-                        }
-                        const bar = h("div", "wf-actions");
-                        [[srs.RATE.GOOD, "记得"], [srs.RATE.HAZY, "模糊"], [srs.RATE.LOST, "忘了"]].forEach(([rate, label]) => {
-                            const b = h("button", "wf-btn", label);
-                            b.type = "button";
-                            b.addEventListener("click", () => submitReview(rate));
-                            bar.appendChild(b);
-                        });
-                        box.appendChild(bar);
-                    }
-                }
-        
-                const quit = h("div", "wf-actions");
-                const cancel = h("button", "wf-btn", isFert ? "不填了" : "不浇了");
-                cancel.type = "button";
-                cancel.addEventListener("click", () => {
-                    const id = review.cardId;
-                    review = null;
-                    mode = "detail";
-                    detailCard = cardById(id);
-                    render();
-                });
-                quit.appendChild(cancel);
-                box.appendChild(quit);
-        
-                infoEl.appendChild(box);
-            };
-        
-            /** 结算结果的人话。不暴露天数（§6.1），只说阶段 / 叶量怎么变。 */
-            const resultText = (out, isFert) => {
-                if (!out.effective) {
-                    return out.reason === "today"
-                        ? (isFert ? "今天已经施过肥了" : "今天已经浇过这棵树了")
-                            + " —— 再练不会让它长高（同日重复复习不改变调度）。"
-                        : "还没到复习的时候 —— 提前复习不会缩短间隔，树不变。";
-                }
-                const e = out.effects;
-                if (e.rating < srs.RATE.HAZY) {
-                    return "没记住 —— 掉了几片叶（" + e.leafFrom + " → " + e.leafTo + "），明天再来。";
-                }
-                if (e.direction === "up") {
-                    return "答对了 —— 这棵树长了一点（" + e.stageFrom + " → " + e.stageTo
-                        + "，叶量 " + e.leafFrom + " → " + e.leafTo + "）。";
-                }
-                return "答对了 —— 记下了，间隔拉长后下次再浇（阶段 " + e.stageFrom + "，叶量 " + e.leafFrom + "）。";
-            };
-        
-            /* ---------- 总渲染 ---------- */
-        
-            const render = () => {
-                if (!root) {
-                    return;
-                }
-                renderStatus();
-                const isPreview = mode === "preview" && pending;
-                const quietFoot = mode === "detail" || mode === "review";
-                previewEl.hidden = !isPreview;
-                stage.hidden = !!isPreview;
-                footEl.hidden = !!isPreview;
-                /* 详情/复习时隐藏页脚，但用 visibility 而非 display:none 保留布局高度 ——
-                   stageHeight() 依赖 footEl.offsetHeight 求画布高度，页脚高度一缩水，返回林分后
-                   分页求解就会变，页码跟着错。 */
-                if (quietFoot && !isPreview) {
-                    footEl.classList.add("wf-foot--quiet");
-                } else {
-                    footEl.classList.remove("wf-foot--quiet");
-                }
-                if (isPreview) {
-                    infoEl.hidden = true;
-                    renderPreview();
-                    return;
-                }
-                if (mode === "review" && review) {
-                    renderReview();
-                    return;
-                }
-                if (mode === "detail" && detailCard) {
-                    renderDetail();
-                } else {
-                    mode = "stand";
-                    renderStand();
-                }
-            };
-        
-            /* ---------- 扫描预览 → 确认种下 ---------- */
-        
-            /**
-             * 扫一遍园目录，把解析结果停在 pending 里给用户看。
-             * 这一步**不写 store** —— 预览页上点「确认种下」才写。
-             */
-            const scan = async () => {
-                const g = store.data.garden;
-                if (!g) {
-                    showMessage("先选择园目录", 3000, "error");
-                    return;
-                }
-                if (scanning) {
-                    return;
-                }
-                scanning = true;
-                renderStatus();
-                try {
-                    const result = await scanGarden(g.notebook, g.path);
-                    pending = {
-                        garden: g,
-                        result,
-                        merged: mergeCards(store.data.cards, result.cards),
-                        at: Date.now(),
-                    };
-                    mode = "preview";
-                    detailCard = null;
-                    review = null;
-                } catch (e) {
-                    console.error("[word-forest] 扫描失败：", e);
-                    showMessage("扫描失败：" + e.message, 6000, "error");
-                } finally {
-                    scanning = false;
-                }
-                render();
-            };
-        
-            /** 用户点头：把预览里的结果写进插件状态并落盘。 */
-            const confirmPlant = async () => {
-                if (!pending) {
-                    return;
-                }
-                const {garden, result, merged} = pending;
-                const n = Object.keys(merged.cards).length;
-                store.data.cards = merged.cards;
-                store.data.garden = Object.assign({}, garden, {
-                    plantedAt: new Date().toISOString(),
-                    plantedCount: n,
-                    lastStats: result.stats,
-                });
-                try {
-                    await store.save();
-                } catch (e) {
-                    showMessage("保存失败：" + e.message, 6000, "error");
-                    return;
-                }
-                pending = null;
-                review = null;
-                mode = "stand";
-                page = 1;
-                detailCard = null;
-                render();
-                showMessage("已种下 " + n + " 棵树（新增 " + merged.added.length
-                    + " · 形态有变 " + merged.updated.length + " · 移除 " + merged.removed.length + "）", 5000, "info");
-            };
-        
-            const cancelPreview = () => {
-                pending = null;
-                review = null;
-                mode = "stand";
-                render();
-            };
-        
-            const renderPreview = () => {
-                const {garden, result, merged} = pending;
-                const stats = result.stats || {};
-                const total = Object.keys(merged.cards).length;
-                previewEl.replaceChildren();
-                previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));
-                previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));
-        
-                const gridOf = (rows) => {
-                    const grid = h("div", "wf-preview-grid");
-                    rows.forEach(([k, v]) => {
-                        const cell = h("div", "wf-preview-cell");
-                        cell.appendChild(h("span", "wf-preview-k", k));
-                        cell.appendChild(h("span", "wf-preview-v", String(v)));
-                        grid.appendChild(cell);
-                    });
-                    return grid;
-                };
-        
-                previewGroups(stats).forEach((g) => {
-                    const box = h("div", "wf-preview-group");
-                    box.appendChild(h("div", "wf-preview-gtitle", g.title));
-                    box.appendChild(gridOf(g.rows));
-                    if (g.note) {
-                        box.appendChild(h("div", "wf-preview-note", g.note));
-                    }
-                    previewEl.appendChild(box);
-                });
-        
-                /* 与已种下的卡合并的预演 —— 重扫不该丢复习进度 */
-                const have = Object.keys(store.data.cards || {}).length;
-                if (have) {
-                    const box = h("div", "wf-preview-group");
-                    box.appendChild(h("div", "wf-preview-gtitle", "与已种下的 " + have + " 棵合并"));
-                    box.appendChild(gridOf([
-                        ["新增", merged.added.length],
-                        ["形态有变", merged.updated.length],
-                        ["原样保留", merged.kept.length],
-                        ["移除", merged.removed.length],
-                    ]));
-                    box.appendChild(h("div", "wf-preview-note",
-                        "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；园里删掉的卡会移除。"));
-                    previewEl.appendChild(box);
-                }
-        
-                const sample = sampleOf(merged.cards, 6);
-                if (sample.length) {
-                    const box = h("div", "wf-preview-group");
-                    box.appendChild(h("div", "wf-preview-gtitle", "抽样看看认得对不对"));
-                    sample.forEach((s) => {
-                        const row = h("div", "wf-preview-sample");
-                        row.appendChild(h("span", "wf-preview-word", s.word));
-                        row.appendChild(h("span", "wf-preview-pos", s.pos));
-                        row.appendChild(h("span", "wf-preview-sense", [s.ipa, s.sense].filter(Boolean).join("  ")));
-                        box.appendChild(row);
-                    });
-                    previewEl.appendChild(box);
-                }
-        
-                const actions = h("div", "wf-actions");
-                const ok = h("button", "wf-btn wf-btn--primary", total > 0 ? "确认种下 " + total + " 棵" : "没有可种的词卡");
-                ok.type = "button";
-                ok.disabled = total <= 0;
-                ok.addEventListener("click", confirmPlant);
-                const cancel = h("button", "wf-btn", "取消");
-                cancel.type = "button";
-                cancel.addEventListener("click", cancelPreview);
-                actions.appendChild(ok);
-                actions.appendChild(cancel);
-                previewEl.appendChild(actions);
-            };
-        
-            /* ---------- 选园目录 ---------- */
-        
-            const openPicker = async () => {
-                let notebooks = [];
-                try {
-                    const d = await api.lsNotebooks();
-                    notebooks = ((d && d.notebooks) || []).filter((n) => !n.closed);
-                } catch (e) {
-                    showMessage("读取笔记本失败：" + e.message, 6000, "error");
-                    return;
-                }
-                if (!notebooks.length) {
-                    showMessage("没有可用的笔记本", 4000, "error");
-                    return;
-                }
-        
-                const dialog = new Dialog({
-                    title: "选择园目录（词卡所在的目录）",
-                    content: '<div class="wf-picker" data-role="picker"></div>',
-                    width: "560px",
-                    height: "480px",
-                });
-                const box = dialog.element.querySelector('[data-role="picker"]');
-                const side = h("div", "wf-picker-side");
-                const main = h("div", "wf-picker-main");
-                box.appendChild(side);
-                box.appendChild(main);
-        
-                let notebook = notebooks[0];
-                let path = "/";
-                let trail = [];
-        
-                const choose = async () => {
-                    const name = trail.length ? trail[trail.length - 1].name : notebook.name;
-                    store.data.garden = {
-                        notebook: notebook.id,
-                        notebookName: notebook.name,
-                        path,
-                        name,
-                    };
-                    try {
-                        await store.save();
-                    } catch (e) {
-                        showMessage("保存失败：" + e.message, 6000, "error");
-                        return;
-                    }
-                    dialog.destroy();
-                    pending = null;
-                    page = 1;
-                    mode = "stand";
-                    render();
-                    showMessage("已选园目录：" + name + " —— 点「扫描预览」看解析结果，确认后种下", 4000, "info");
-                };
-        
-                const drawMain = async () => {
-                    main.replaceChildren();
-                    main.appendChild(h("div", "wf-picker-path",
-                        notebook.name + (trail.length ? " / " + trail.map((t) => t.name).join(" / ") : "")));
-                    const bar = h("div", "wf-actions");
-                    const here = h("button", "wf-btn wf-btn--primary", "就选这里");
-                    here.type = "button";
-                    here.addEventListener("click", choose);
-                    bar.appendChild(here);
-                    if (trail.length) {
-                        const up = h("button", "wf-btn", "上一级");
-                        up.type = "button";
-                        up.addEventListener("click", () => {
-                            trail.pop();
-                            path = trail.length ? trail[trail.length - 1].path : "/";
-                            drawMain();
-                        });
-                        bar.appendChild(up);
-                    }
-                    main.appendChild(bar);
-        
-                    const list = h("div", "wf-picker-list");
-                    main.appendChild(list);
-                    let docs = [];
-                    try {
-                        docs = await listDocs(notebook.id, path);
-                    } catch (e) {
-                        list.appendChild(h("div", "wf-empty", "读取文档失败：" + e.message));
-                        return;
-                    }
-                    const here2 = docs.filter((d) => d.depth === (trail.length ? trail.length : 0));
-                    if (!here2.length) {
-                        list.appendChild(h("div", "wf-empty", "这里没有文档"));
-                        return;
-                    }
-                    here2.forEach((d) => {
-                        const row = h("button", "wf-picker-row");
-                        row.type = "button";
-                        row.appendChild(h("span", "wf-picker-name", d.name));
-                        row.addEventListener("click", () => {
-                            trail.push({name: d.name, path: d.path});
-                            path = d.path;
-                            drawMain();
-                        });
-                        list.appendChild(row);
-                    });
-                };
-        
-                const drawSide = () => {
-                    side.replaceChildren();
-                    side.appendChild(h("div", "wf-picker-title", "笔记本"));
-                    notebooks.forEach((n) => {
-                        const row = h("button", "wf-picker-row" + (n.id === notebook.id ? " wf-on" : ""));
-                        row.type = "button";
-                        row.appendChild(h("span", "wf-picker-name", n.name));
-                        row.addEventListener("click", () => {
-                            notebook = n;
-                            path = "/";
-                            trail = [];
-                            drawSide();
-                            drawMain();
-                        });
-                        side.appendChild(row);
-                    });
-                };
-        
-                drawSide();
-                await drawMain();
-            };
-        
-            /* ---------- 挂载 / 卸载 ---------- */
-        
-            const mount = (element) => {
-                root = h("div", "wf-panel");
-        
-                const head = h("div", "wf-head");
-                head.appendChild(h("div", "wf-title", "词林"));
-                const actions = h("div", "wf-actions");
-                const pick = h("button", "wf-btn", "选择园目录");
-                pick.type = "button";
-                pick.addEventListener("click", openPicker);
-                actions.appendChild(pick);
-                scanBtn = h("button", "wf-btn wf-btn--primary", "扫描预览");
-                scanBtn.type = "button";
-                scanBtn.addEventListener("click", scan);
-                actions.appendChild(scanBtn);
-                head.appendChild(actions);
-                headEl = head;
-                root.appendChild(head);
-        
-                statusEl = h("div", "wf-status");
-                root.appendChild(statusEl);
-        
-                stage = h("div", "wf-stage");
-                canvas = h("div", "wf-canvas");
-                fxLayer = h("div", "wf-fx-layer");
-                hotLayer = h("div", "wf-hot-layer");
-                labelLayer = h("div", "wf-label-layer");
-                tip = h("div", "wf-tip");
-                tip.hidden = true;
-                stage.appendChild(canvas);
-                stage.appendChild(fxLayer);
-                stage.appendChild(hotLayer);
-                stage.appendChild(labelLayer);
-                stage.appendChild(tip);
-                root.appendChild(stage);
-        
-                infoEl = h("div", "wf-info");
-                infoEl.hidden = true;
-                root.appendChild(infoEl);
-        
-                previewEl = h("div", "wf-preview");
-                previewEl.hidden = true;
-                root.appendChild(previewEl);
-        
-                footEl = h("div", "wf-foot");
-                pagerEl = h("div", "wf-pager");
-                metricsEl = h("div", "wf-metrics");
-                footEl.appendChild(pagerEl);
-                footEl.appendChild(metricsEl);
-                root.appendChild(footEl);
-        
-                element.replaceChildren(root);
-                render();
-        
-                /* 首帧：能读到高度就直接铺满；读不到就交给 ResizeObserver 在布局就绪那一刻补绘。
-                   两条路都走 ensureStandFits 的去重，不会重复渲染。 */
-                ensureStandFits();
-                if (typeof ResizeObserver !== "undefined") {
-                    ro = new ResizeObserver(() => ensureStandFits());
-                    ro.observe(root);
-                }
-                return root;
-            };
-        
-            /**
-             * 面板高度一就绪就按真实高度重绘林分。
-             * mount 那一刻 root.clientHeight 常为 0（dock 还没量好），stageHeight() 退回 0，
-             * 求解器只能画自然高度的几行。这里等到布局稳定再绘一次，用户看到的「第一帧」
-             * 就是铺满整块面板的版本，而不是先薄薄几行再跳变。
-             */
-            const ensureStandFits = () => {
-                if (!root || mode !== "stand") {
-                    return;
-                }
-                const h = Math.round(root.clientHeight || 0);
-                const w = Math.max(320, Math.round(stage.clientWidth || 560));
-                const changed = h !== lastFittedH || !gardenSize || w !== gardenSize.width;
-                if (!h || !changed) {
-                    return;
-                }
-                lastFittedH = h;
-                /* 面板真的变了尺寸（首次就绪 / 用户拖 dock）：丢弃旧园区尺寸，下一次绘制重测。
-                   翻页与详情往返不会走到这里（h 没变），园区缓存保持不动。 */
-                gardenSize = null;
-                clearTimeout(resizeTimer);
-                render();
-            };
-        
-            const resize = () => {
-                if (!root || mode !== "stand") {
-                    return;
-                }
-                /* dock 报尺寸变化时给浏览器一帧完成布局；但首次拿到高度要立刻铺满 */
-                clearTimeout(resizeTimer);
-                resizeTimer = setTimeout(ensureStandFits, 20);
-            };
-        
-            const destroy = () => {
-                clearTimeout(resizeTimer);
-                if (ro) {
-                    ro.disconnect();
-                    ro = null;
-                }
-                lastFittedH = 0;
-                gardenSize = null;
-                pending = null;
-                review = null;
-                if (root && root.parentNode) {
-                    root.parentNode.removeChild(root);
-                }
-                root = null;
-            };
-        
-            return {mount, render, resize, destroy};
-        };
-        
+        /**        
+         * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情 + 浇水复习。        
+         *        
+         * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；        
+         * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态 —— 除了浇水复习那一条路，        
+         * 而那条路只调 srs.applyReview()，调度规则不在面板里另写一份。        
+         *        
+         * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。        
+         * 里程碑二（浇水复习）：详情页点「浇水」→ 出题（认识 / 回忆）→ 答对才让树变化。        
+         *        
+         * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前        
+         * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。        
+         */        
+        const core = require("./core.js");        
+        const {buildStand} = require("./stand.js");        
+        const {sampleCards, cardToParams} = require("./cards.js");        
+        const {listDocs, scanGarden} = require("./parser.js");        
+        const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");        
+        const srs = require("./srs.js");        
+        const api = require("./api.js");        
+        const {Dialog, showMessage, openTab} = require("siyuan");        
+                
+        /** 思源文档 ID 的形状：20260203172307-865ooqk。示例词卡没有文档 ID，用它区分。 */        
+        const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;        
+                
+        const h = (tag, cls, text) => {        
+            const e = document.createElement(tag);        
+            if (cls) {        
+                e.className = cls;        
+            }        
+            if (text !== undefined && text !== null) {        
+                e.textContent = String(text);        
+            }        
+            return e;        
+        };        
+                
+        /* 动画用的 SVG 小工具。纯装饰，不参与任何逻辑；测试桩里 createElementNS 会回落到假元素。 */        
+        const SVG_NS = "http://www.w3.org/2000/svg";        
+        const svgEl = (tag, attrs, kids) => {        
+            const e = document.createElementNS(SVG_NS, tag);        
+            if (attrs) {        
+                Object.keys(attrs).forEach((k) => e.setAttribute(k, attrs[k]));        
+            }        
+            if (kids) {        
+                kids.forEach((c) => e.appendChild(c));        
+            }        
+            return e;        
+        };        
+                
+        /** 一把倾斜的洒水壶：壶身 + 提手 + 壶嘴 + 花洒头。视角朝左，配 CSS 旋转成倾倒状。 */        
+        const makeWateringCan = () => {        
+            const stroke = "var(--b3-theme-on-surface, #3a6ea5)";        
+            const g = svgEl("g", null, [        
+                svgEl("path", {d: "M46 24 C46 2 84 2 84 24", fill: "none", stroke, "stroke-width": 5, "stroke-linecap": "round"}),        
+                svgEl("rect", {x: 34, y: 26, width: 58, height: 54, rx: 10,        
+                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),        
+                svgEl("rect", {x: 30, y: 20, width: 66, height: 10, rx: 5,        
+                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),        
+                svgEl("path", {d: "M34 38 L4 26 L2 39 L34 60 Z",        
+                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),        
+                svgEl("ellipse", {cx: 5, cy: 33, rx: 6, ry: 10, transform: "rotate(18 5 33)",        
+                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),        
+            ]);        
+            [[2, 29], [6, 28], [3, 35], [7, 34]].forEach(([cx, cy]) => {        
+                g.appendChild(svgEl("circle", {cx, cy, r: 1.3, fill: "var(--b3-theme-surface, #fff)"}));        
+            });        
+            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [g]);        
+        };        
+                
+        /** 一袋肥料：梯形袋身 + 袋口 + NPK 标记，配 CSS 旋转成撒肥状。 */        
+        const makeFertBag = () => {        
+            const stroke = "var(--b3-theme-success, #5f9e77)";        
+            const label = svgEl("text", {x: 58, y: 62, "text-anchor": "middle", "font-size": "17",        
+                "font-weight": "bold", fill: "var(--b3-theme-surface, #fff)"});        
+            label.textContent = "NPK";        
+            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [        
+                svgEl("path", {d: "M32 30 L86 30 L80 82 L38 82 Z",        
+                    fill: "var(--b3-theme-success-light, #a8d5b5)", stroke, "stroke-width": 2}),        
+                svgEl("rect", {x: 29, y: 23, width: 60, height: 9, rx: 3, fill: stroke}),        
+                label,        
+            ]);        
+        };        
+                
+        /**        
+         * @param ctx {{store: Object, app: Object}}        
+         */        
+        const createPanel = (ctx) => {        
+            const store = ctx.store;        
+            const app = ctx.app;        
+            /** 「今天」由外部注入（测试用），默认取本机日期。调度只看日期，不看时刻。 */        
+            const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());        
+                
+            let root = null;        
+            let headEl = null;        
+            let stage = null;        
+            let canvas = null;        
+            let hotLayer = null;        
+            let labelLayer = null;        
+            /* 浇水 / 施肥的动画层：只做视觉反馈，不参与调度、不碰 store。 */        
+            let fxLayer = null;        
+            let fxTimer = null;        
+            let tip = null;        
+            let statusEl = null;        
+            let pagerEl = null;        
+            let metricsEl = null;        
+            let infoEl = null;        
+            let footEl = null;        
+            let previewEl = null;        
+            let scanBtn = null;        
+            let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满        
+            let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘        
+            /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，        
+               园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到        
+               面板真的变了（用户改 dock 大小）才重测。树苗成长导致的排布变化仍每次重算。 */        
+            let gardenSize = null;  // {width, height}        
+                
+            let page = 1;        
+            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习        
+            let detailCard = null;        
+            let sampleCache = null;        
+            let lastModel = null;        
+            let resizeTimer = null;        
+            /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */        
+            let pending = null;        
+            /** 监听到新文档后台重扫后的待确认提示：{count, words}。仍走 pending → 确认种下。 */        
+            let newHint = null;        
+            let scanning = false;        
+            let autoScanning = false;   // 后台重扫串行，避免连续建文档时几次扫描互相覆盖        
+            /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。        
+             *  kind='water' 浇水（认识/回忆），'fert' 施肥（单词填空）—— 题型不同，调度同一套。 */        
+            let review = null;        
+                
+            /* ---------- 数据来源 ---------- */        
+                
+            const cards = () => {        
+                const own = Object.values(store.data.cards || {});        
+                if (own.length) {        
+                    return {list: own, source: "garden"};        
+                }        
+                if (!sampleCache) {        
+                    sampleCache = sampleCards();        
+                }        
+                return {list: sampleCache, source: "sample"};        
+            };        
+                
+            /** 按 ID 取当前那份卡（复习会换掉对象，所以每次都重新取，别缓存引用）。 */        
+            const cardById = (id) => cards().list.find((c) => c.id === id);        
+                
+            /* ---------- 渲染：状态栏 ---------- */        
+                
+            const renderStatus = () => {        
+                const {list, source} = cards();        
+                const g = store.data.garden;        
+                statusEl.replaceChildren();        
+                if (source === "garden") {        
+                    statusEl.appendChild(h("span", "wf-badge wf-badge--ok", "园"));        
+                    const fresh = freshCount(store.data.cards || {});        
+                    const tail = fresh === list.length        
+                        ? " · 全部待复习（都还是幼苗）"        
+                        : (fresh ? " · " + fresh + " 棵待复习" : "");        
+                    statusEl.appendChild(h("span", "wf-status-text",        
+                        (g ? g.name : "已选目录") + " · " + list.length + " 棵树" + tail));        
+                } else {        
+                    statusEl.appendChild(h("span", "wf-badge wf-badge--warn", "示例"));        
+                    statusEl.appendChild(h("span", "wf-status-text",        
+                        g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")        
+                            : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));        
+                }        
+                /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：        
+                   点这一下才切到预览页，再点「确认种下」才写盘。 */        
+                if (newHint && pending && !scanning) {        
+                    const chip = h("button", "wf-badge wf-badge--new",        
+                        (newHint.label || "词卡变化") + " " + newHint.count + " " + (newHint.unit || "处") + " · 点此查看");        
+                    chip.type = "button";        
+                    chip.title = "刚发现：" + newHint.words.slice(0, 8).join("、");        
+                    chip.addEventListener("click", () => {        
+                        if (!pending) {        
+                            return;        
+                        }        
+                        mode = "preview";        
+                        detailCard = null;        
+                        review = null;        
+                        render();        
+                    });        
+                    statusEl.appendChild(chip);        
+                }        
+                if (scanBtn) {        
+                    scanBtn.disabled = scanning || !g;        
+                    scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";        
+                    scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";        
+                }        
+            };        
+                
+            /* ---------- 浇水 / 施肥动画（纯外观，不参与调度） ---------- */        
+                
+            const FX_CLASSES = ["wf-fx--water", "wf-fx--fert", "wf-fx--grow", "wf-fx--wilt"];        
+            let fxSeq = 0;        
+                
+            /** 清掉上一次动画残留。重绘树时也会调用，避免换树后还挂着水滴。 */        
+            const clearFx = () => {        
+                fxSeq++;        
+                if (fxTimer) {        
+                    clearTimeout(fxTimer);        
+                    fxTimer = null;        
+                }        
+                if (fxLayer) {        
+                    fxLayer.replaceChildren();        
+                }        
+                if (stage) {        
+                    FX_CLASSES.forEach((c) => stage.classList.remove(c));        
+                }        
+            };        
+                
+            /**        
+             * 答题提交后播一段动画：洒水壶倾倒浇水 / 肥料袋撒肥，树轻微晃 / 长。        
+             * 只在视觉层加 DOM 与 class —— 不改 card、store、srs，调度完全不受影响。        
+             */        
+            const playFx = (kind, out) => {        
+                if (!fxLayer || !stage) {        
+                    return;        
+                }        
+                clearFx();        
+                const isFert = kind === "fert";        
+                stage.classList.add(isFert ? "wf-fx--fert" : "wf-fx--water");        
+                const right = !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);        
+                stage.classList.add(right ? "wf-fx--grow" : "wf-fx--wilt");        
+                
+                /* 壶 / 袋从右上探入并倾倒；停在树冠上方，动画结束自动退场。 */        
+                const tool = h("div", "wf-fx-tool");        
+                tool.appendChild(isFert ? makeFertBag() : makeWateringCan());        
+                fxLayer.appendChild(tool);        
+                
+                /* 从壶嘴洒出的水珠 / 从袋口撒出的颗粒：沿一段角度扇形飞出再落下。 */        
+                const n = isFert ? 9 : 11;        
+                for (let i = 0; i < n; i++) {        
+                    const p = h("i", isFert ? "wf-fx-mote" : "wf-fx-drop");        
+                    /* 每条粒子独享一条抛物线：方向、跨度、时长都错开，避免整齐地把水滴排成一列。 */        
+                    const spread = (i - (n - 1) / 2) / (n - 1);      // -0.5 ~ 0.5        
+                    /* 起点在壶嘴 / 袋口（位置由 CSS 的 --spout-x/--spout-y 跟着工具算），这里只加几像素散布。 */        
+                    p.style.setProperty("--sx", (spread * 8).toFixed(1) + "px");        
+                    p.style.setProperty("--bx", (spread * 10).toFixed(1) + "px");        
+                    p.style.setProperty("--ex", (50 + spread * 12).toFixed(1) + "%");  // 终点：树冠内（略散）        
+                    p.style.animationDelay = (0.42 + i * 0.075).toFixed(2) + "s";        
+                    fxLayer.appendChild(p);        
+                }        
+                const mine = fxSeq;        
+                fxTimer = setTimeout(() => {        
+                    if (mine === fxSeq) {        
+                        clearFx();        
+                    }        
+                }, 2000);        
+            };        
+                
+            /* ---------- 渲染：林分视图 ---------- */        
+                
+            /**        
+             * 量出舞台能占的高度：面板内容高度减去头 / 状态 / 底栏与内边距。        
+             * 让求解器把林子铺满这块高度，而不是只画顶上 90px、下面一大片白。        
+             * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。        
+             */        
+            const stageHeight = () => {        
+                const box = root.clientHeight || 0;        
+                if (!box) {        
+                    return 0;        
+                }        
+                const chrome = (headEl ? headEl.offsetHeight : 0)        
+                    + statusEl.offsetHeight + footEl.offsetHeight;        
+                const padding = 22;   /* .wf-panel: padding 10px 12px 12px */        
+                const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */        
+                return Math.max(240, Math.round(box - chrome - padding - gaps - 4));        
+            };        
+                
+            /**        
+             * 园区尺寸：首次测量后缓存复用。面板高度没变就不重测 —— 翻页、详情往返、        
+             * 浇水复习都不该让园区尺寸浮动，只有树的排布随成长变化。        
+             */        
+            const measureGarden = () => {        
+                if (!gardenSize) {        
+                    gardenSize = {        
+                        width: Math.max(320, Math.round(stage.clientWidth || 560)),        
+                        height: stageHeight(),        
+                    };        
+                }        
+                return gardenSize;        
+            };        
+                
+            const renderStand = () => {        
+                const {list} = cards();        
+                const s = store.data.settings || {};        
+                const size = measureGarden();        
+                const model = buildStand(list, {        
+                    width: size.width,        
+                    height: size.height,        
+                    autoPage: s.autoPage !== false,        
+                    pageSize: +s.pageSize || 0,        
+                    page,        
+                    aerial: s.aerial !== false,        
+                    aerialK: s.aerialK == null ? 1 : +s.aerialK,        
+                    lod: s.lod !== false,        
+                    mycelium: s.mycelium !== false,        
+                });        
+                lastModel = model;        
+                page = model.paging.page;        
+                
+                canvas.replaceChildren(core.buildSVG(model, {merge: true}));        
+                
+                /* 热区：按树冠包围盒；model.trees 已按 y 排序，所以近处的热区自然压在上层 */        
+                const frag = document.createDocumentFragment();        
+                const byId = new Map(model.trees.map((t) => [t.id, t]));        
+                model.hotspots.forEach((hs) => {        
+                    const t = byId.get(hs.id);        
+                    if (!t) {        
+                        return;        
+                    }        
+                    const b = h("button", "wf-hot");        
+                    b.type = "button";        
+                    b.dataset.id = hs.id;        
+                    b.style.left = hs.x + "px";        
+                    b.style.top = hs.y + "px";        
+                    b.style.width = Math.max(8, hs.w) + "px";        
+                    b.style.height = Math.max(8, hs.h) + "px";        
+                    b.setAttribute("aria-label", t.info.word + "，" + t.info.stage);        
+                    b.addEventListener("mouseenter", () => hover(hs.id, t));        
+                    b.addEventListener("mouseleave", () => hover(null));        
+                    b.addEventListener("focus", () => hover(hs.id, t));        
+                    b.addEventListener("blur", () => hover(null));        
+                    b.addEventListener("click", () => openDetail(t.info.cardId));        
+                    frag.appendChild(b);        
+                });        
+                hotLayer.replaceChildren(frag);        
+                
+                /* 林分视图不显示树对应的文字/字母标签；单词靠悬停提示与点击详情查看 */        
+                labelLayer.replaceChildren();        
+                
+                renderPager(model);        
+                renderMetrics(model);        
+                infoEl.hidden = true;        
+                tip.hidden = true;        
+                stage.classList.remove("wf-dim");        
+            };        
+                
+            const renderPager = (model) => {        
+                const p = model.paging;        
+                pagerEl.replaceChildren();        
+                if (p.pages <= 1) {        
+                    pagerEl.hidden = true;        
+                    return;        
+                }        
+                pagerEl.hidden = false;        
+                const prev = h("button", "wf-btn", "‹");        
+                prev.type = "button";        
+                prev.disabled = p.page <= 1;        
+                prev.title = "上一页";        
+                prev.addEventListener("click", () => {        
+                    page = Math.max(1, p.page - 1);        
+                    render();        
+                });        
+                const next = h("button", "wf-btn", "›");        
+                next.type = "button";        
+                next.disabled = p.page >= p.pages;        
+                next.title = "下一页";        
+                next.addEventListener("click", () => {        
+                    page = Math.min(p.pages, p.page + 1);        
+                    render();        
+                });        
+                pagerEl.appendChild(prev);        
+                pagerEl.appendChild(h("span", "wf-page", p.page + " / " + p.pages + "（共 " + p.total + " 棵）"));        
+                pagerEl.appendChild(next);        
+            };        
+                
+            const renderMetrics = (model) => {        
+                const m = model.metrics;        
+                metricsEl.replaceChildren();        
+                if (!m) {        
+                    return;        
+                }        
+                const items = [        
+                    ["排数", m.rows],        
+                    ["平均冠宽", Math.round(m.crown) + "px"],        
+                    ["同排重叠", Math.round((m.avgOv || 0) * 100) + "%"],        
+                    ["遮挡", Math.round((m.minVis || 0) * 100) + "%"],        
+                ];        
+                items.forEach(([k, v]) => {        
+                    const d = h("span", "wf-metric");        
+                    d.appendChild(h("span", "wf-metric-k", k));        
+                    d.appendChild(h("span", "wf-metric-v", v));        
+                    metricsEl.appendChild(d);        
+                });        
+                if (!m.legible) {        
+                    /* 两种「不可辨」要分开说：排得太密（该少放几棵），还是树本身还小（幼苗） */        
+                    const auto = model.paging && model.paging.auto;        
+                    metricsEl.appendChild(h("span", "wf-metric wf-metric--warn",        
+                        auto && auto.relaxed ? "树还小（多为幼苗），冠宽未达成树标准" : "树太密，已不可辨"));        
+                }        
+            };        
+                
+            /* ---------- 悬停：高亮这一棵，其余压暗，浮出词形 ---------- */        
+                
+            const hover = (id, t) => {        
+                canvas.querySelectorAll("g.wf-on").forEach((g) => g.classList.remove("wf-on"));        
+                if (!id) {        
+                    stage.classList.remove("wf-dim");        
+                    tip.hidden = true;        
+                    return;        
+                }        
+                const g = canvas.querySelector('g[data-id="' + id + '"]');        
+                if (g) {        
+                    g.classList.add("wf-on");        
+                }        
+                stage.classList.add("wf-dim");        
+                tip.replaceChildren();        
+                tip.appendChild(h("span", "wf-tip-word", t.info.word));        
+                tip.appendChild(h("span", "wf-tip-sub",        
+                    [t.info.stage, t.info.pos, t.info.fam ? ("林分 " + t.info.fam) : ""].filter(Boolean).join(" · ")));        
+                tip.hidden = false;        
+            };        
+                
+            /* ---------- 渲染：单树详情 ---------- */        
+                
+            const openDetail = (cardId) => {        
+                const card = cardById(cardId);        
+                if (!card) {        
+                    return;        
+                }        
+                mode = "detail";        
+                detailCard = card;        
+                review = null;        
+                render();        
+            };        
+                
+            /**        
+             * 把一棵树画进画布。        
+             *        
+             * 详情页按**这棵树的实际包围盒**排版，不用 core.viewDetail 的固定画布。        
+             *        
+             * 原型的 viewDetail 是给成树设计的：画布恒为 560×600，树固定摆在 y=520（画布底部）、        
+             * 放大 4.4 倍。可刚种下的幼苗只有二十几个单位高，放大后仍缩在画布最下面那一条；        
+             * 面板高度有限，.wf-stage 又是 flex 项会被压缩并裁掉溢出部分 —— 结果就是「点进去一片空白」。        
+             * 所以这里自己量：画布宽取面板实际宽度，缩放让树高不超过上限、冠宽不超画布，        
+             * 树垂直居中，幼苗和成树都能完整显示。        
+             */        
+            const drawTree = (card) => {        
+                clearFx();        
+                const tree = core.generateTree(Object.assign(cardToParams(card), {lod: "detail", withSoil: true}));        
+                const b = tree.bounds;        
+                const W = Math.max(320, Math.round(stage.clientWidth || 560));        
+                const PAD_X = 24;        
+                const PAD_Y = 20;        
+                const MAX_H = 420;        
+                const natW = Math.max(1, b.maxX - b.minX);        
+                const natH = Math.max(1, b.maxY - b.minY);        
+                const scale = Math.min((W - PAD_X * 2) / natW, MAX_H / natH);        
+                const H = Math.round(natH * scale + PAD_Y * 2);        
+                const model = {        
+                    w: W,        
+                    h: H,        
+                    trees: [Object.assign(tree, {        
+                        x: W / 2 - (b.minX + b.maxX) / 2 * scale,        
+                        y: PAD_Y - b.minY * scale,        
+                        scale,        
+                        opacity: 1,        
+                        id: "t0",        
+                        info: {word: card.word, stage: card.stage, cardId: card.id},        
+                    })],        
+                    labels: [],        
+                    hotspots: [],        
+                    single: true,        
+                };        
+                canvas.replaceChildren(core.buildSVG(model, {merge: false}));        
+                hotLayer.replaceChildren();        
+                labelLayer.replaceChildren();        
+                tip.hidden = true;        
+                stage.classList.remove("wf-dim");        
+                /* 页脚保持林分态的 DOM 与高度：stageHeight() 要在返回林分时读 footEl.offsetHeight。        
+                   这里若把分页栏 hidden、指标清空，页脚高度会缩水，返回后 solvePageSize 重算出        
+                   不同的每页树数，页码就变了。改为由 render() 用 CSS 类整体隐藏（保留布局高度）。 */        
+            };        
+                
+            /** 浇水状态的人话（不暴露天数 —— 方案 §6.1）。 */        
+            const waterStateText = (card) => {        
+                const st = srs.dueState(card, today());        
+                if (st === "new") {        
+                    return "今天可以浇（还没复习过）";        
+                }        
+                if (st === "due") {        
+                    return "今天可以浇";        
+                }        
+                if (st === "today") {        
+                    return "今天已经浇过 —— 再练不会让树长高（防刷：同日重复不改变调度）";        
+                }        
+                return "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变";        
+            };        
+                
+            const renderDetail = () => {        
+                const card = cardById(detailCard.id) || detailCard;        
+                detailCard = card;        
+                
+                drawTree(card);        
+                
+                infoEl.replaceChildren();        
+                infoEl.hidden = false;        
+                const rec = srs.srsOf(card);        
+                const rows = [        
+                    ["词形", card.word],        
+                    ["词性", card.pos],        
+                    ["阶段", card.stage],        
+                    ["叶量", card.leafTier],        
+                    ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],        
+                    ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],        
+                    ["词根", card.root || "—"],        
+                    ["语源", card.etym || "—"],        
+                    ["词缀", card.affix || "—"],        
+                    ["复习", rec.reps + rec.lapses > 0        
+                        ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")        
+                        : "还没复习过"],        
+                    ["浇水", waterStateText(card)],        
+                ];        
+                rows.forEach(([k, v]) => {        
+                    const r = h("div", "wf-row");        
+                    r.appendChild(h("span", "wf-row-k", k));        
+                    r.appendChild(h("span", "wf-row-v", v));        
+                    infoEl.appendChild(r);        
+                });        
+                
+                /* 解析出来的原文：种下之后才看得到（示例词表没有 text） */        
+                const t = card.text || {};        
+                const textRows = [];        
+                if (t.ipa) {        
+                    textRows.push(["音标", t.ipa]);        
+                }        
+                if (t.sense && t.sense.length) {        
+                    textRows.push(["释义", t.sense.join("；")]);        
+                }        
+                if (t.memo) {        
+                    textRows.push(["记忆", t.memo]);        
+                }        
+                if (t.collocation && t.collocation.length) {        
+                    textRows.push(["搭配", t.collocation.slice(0, 4).join("；")]);        
+                }        
+                if (card.extra && card.extra.length) {        
+                    textRows.push(["未识别", card.extra.map((e) => e.title).join("、")]);        
+                }        
+                textRows.forEach(([k, v]) => {        
+                    const r = h("div", "wf-row wf-row--text");        
+                    r.appendChild(h("span", "wf-row-k", k));        
+                    r.appendChild(h("span", "wf-row-v", v));        
+                    infoEl.appendChild(r);        
+                });        
+                
+                const actions = h("div", "wf-actions");        
+                const back = h("button", "wf-btn", "返回林分");        
+                back.type = "button";        
+                back.addEventListener("click", () => {        
+                    mode = "stand";        
+                    detailCard = null;        
+                    review = null;        
+                    render();        
+                });        
+                actions.appendChild(back);        
+                
+                /* 浇水 = 复习（方案 §16 MVP 第 4 条）。示例词表不是用户的词，不让浇。 */        
+                const own = cards().source === "garden";        
+                const st = srs.dueState(card, today());        
+                const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");        
+                water.type = "button";        
+                water.disabled = !own;        
+                water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";        
+                water.addEventListener("click", () => startReview(card, "water"));        
+                actions.appendChild(water);        
+                
+                /* 施肥 = 填空复习（单词挖空，把空填好）。与浇水共用防刷规则，题型不同。 */        
+                const fert = h("button", "wf-btn", st === "new" || st === "due" ? "施肥" : "再填一次");        
+                fert.type = "button";        
+                fert.disabled = !own;        
+                fert.title = own ? "施肥就是拼写复习：把单词里挖掉的一段填上" : "示例词表不能施肥 —— 先种下自己的词";        
+                fert.addEventListener("click", () => startReview(card, "fert"));        
+                actions.appendChild(fert);        
+                
+                if (DOC_ID_RE.test(card.id)) {        
+                    const open = h("button", "wf-btn", "打开词卡文档");        
+                    open.type = "button";        
+                    open.addEventListener("click", () => {        
+                        openTab({app, doc: {id: card.id}});        
+                    });        
+                    actions.appendChild(open);        
+                }        
+                infoEl.appendChild(actions);        
+            };        
+                
+            /* ---------- 浇水复习 ---------- */        
+                
+            /**        
+             * 出题。**提交答案之前不碰 store** —— 题只是摆在面板上。        
+             * 出不了题（没有释义栏 / 园里没有别的词当干扰项）就明说，不编题。        
+             */        
+            const startReview = (card, kind) => {        
+                kind = kind === "fert" ? "fert" : "water";        
+                const quiz = kind === "fert"        
+                    ? srs.buildFillQuiz(card, store.data.cards || {}, today())        
+                    : srs.buildQuiz(card, store.data.cards || {}, today());        
+                if (!quiz.ok) {        
+                    showMessage(quiz.reason === "noSense"        
+                        ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"        
+                        : quiz.reason === "noDistractor"        
+                            ? "园里没有别的词可以当干扰项，先多种几棵再来"        
+                            : "这个词挖不出唯一的空 —— 换个词试试", 5000, "error");        
+                    return;        
+                }        
+                review = {cardId: card.id, kind, quiz, revealed: false, picked: null, result: null, input: ""};        
+                mode = "review";        
+                render();        
+            };        
+                
+            /** 提交答案：结算 → 写回插件状态 → 落盘。调度规则全在 srs.applyReview() 里。 */        
+            const submitReview = async (rating) => {        
+                if (!review || review.result) {        
+                    return;        
+                }        
+                const card = cardById(review.cardId);        
+                if (!card) {        
+                    review = null;        
+                    mode = "stand";        
+                    render();        
+                    return;        
+                }        
+                const out = srs.applyReview(card, rating, today());        
+                if (out.effective) {        
+                    store.data.cards[card.id] = out.card;        
+                    store.data.ledger = store.data.ledger || {water: 0, fert: 0, fruits: []};        
+                    const key = review.kind === "fert" ? "fert" : "water";        
+                    store.data.ledger[key] = (store.data.ledger[key] | 0) + 1;        
+                    try {        
+                        await store.save();        
+                    } catch (e) {        
+                        showMessage("保存失败：" + e.message, 6000, "error");        
+                    }        
+                }        
+                review.result = out;        
+                review.picked = rating;        
+                render();        
+                if (mode === "review") {        
+                    playFx(review && review.kind, out);        
+                }        
+            };        
+                
+            const renderReview = () => {        
+                const card = cardById(review.cardId);        
+                if (!card) {        
+                    review = null;        
+                    mode = "stand";        
+                    renderStand();        
+                    return;        
+                }        
+                /* 树上不显示词形；回忆题翻面前也不显示 —— 面板上的词形一律不画 */        
+                drawTree(card);        
+                
+                const q = review.quiz;        
+                infoEl.replaceChildren();        
+                infoEl.hidden = false;        
+                
+                const isFert = review.kind === "fert";        
+                const box = h("div", "wf-quiz");        
+                box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));        
+                box.appendChild(h("div", "wf-quiz-note", "答对才让树变化。"));        
+                
+                if (review.result) {        
+                    const out = review.result;        
+                    const eff = out.effects;        
+                    box.appendChild(h("div", "wf-quiz-prompt", isFert ? q.prompt : (q.type === "认识" ? q.word : q.prompt)));        
+                    if (isFert) {        
+                        box.appendChild(h("div", "wf-quiz-answer", "填：" + q.answer + " → " + q.word));        
+                    } else if (q.type === "认识") {        
+                        box.appendChild(h("div", "wf-quiz-answer", "释义：" + q.answer));        
+                    } else {        
+                        box.appendChild(h("div", "wf-quiz-answer", "词形：" + q.word + (q.ipa ? "  " + q.ipa : "")));        
+                    }        
+                    const right = review.picked >= srs.RATE.HAZY;        
+                    box.appendChild(h("div", "wf-quiz-result" + (right ? " wf-quiz-result--ok" : " wf-quiz-result--bad"),        
+                        resultText(out, isFert)));        
+                    const actions = h("div", "wf-actions");        
+                    const again = h("button", "wf-btn wf-btn--primary", "看看这棵树");        
+                    again.type = "button";        
+                    again.addEventListener("click", () => {        
+                        const id = review.cardId;        
+                        review = null;        
+                        mode = "detail";        
+                        detailCard = cardById(id);        
+                        render();        
+                    });        
+                    actions.appendChild(again);        
+                    const toStand = h("button", "wf-btn", "返回林分");        
+                    toStand.type = "button";        
+                    toStand.addEventListener("click", () => {        
+                        review = null;        
+                        mode = "stand";        
+                        detailCard = null;        
+                        render();        
+                    });        
+                    actions.appendChild(toStand);        
+                    box.appendChild(actions);        
+                    infoEl.appendChild(box);        
+                    return;        
+                }        
+                
+                if (isFert) {        
+                    /* 填空：词形挖掉一段，填回去。提示给词性与释义，音标作为辅助。 */        
+                    box.appendChild(h("div", "wf-quiz-word wf-quiz-mask", q.prompt));        
+                    if (q.pos) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));        
+                    }        
+                    if (q.hint) {        
+                        const hint = q.hint.length > 90 ? q.hint.slice(0, 89) + "…" : q.hint;        
+                        box.appendChild(h("div", "wf-quiz-sub", hint));        
+                    }        
+                    if (q.ipa) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.ipa));        
+                    }        
+                    const input = h("input", "wf-fill-input");        
+                    input.type = "text";        
+                    input.placeholder = "填入挖掉的 " + q.blanks + " 个字母";        
+                    input.autocomplete = "off";        
+                    input.spellcheck = false;        
+                    input.value = review.input || "";        
+                    input.addEventListener("input", () => {        
+                        review.input = input.value;        
+                    });        
+                    const go = () => {        
+                        const inputEl = box.querySelector(".wf-fill-input");        
+                        const val = inputEl ? inputEl.value : (review.input || "");        
+                        const right = srs.checkFill(q, val);        
+                        submitReview(right ? srs.RATE.GOOD : srs.RATE.LOST);        
+                    };        
+                    input.addEventListener("keydown", (e) => {        
+                        if (e.key === "Enter") {        
+                            go();        
+                        }        
+                    });        
+                    box.appendChild(input);        
+                    const bar = h("div", "wf-actions");        
+                    const ok = h("button", "wf-btn wf-btn--primary", "提交");        
+                    ok.type = "button";        
+                    ok.addEventListener("click", go);        
+                    bar.appendChild(ok);        
+                    box.appendChild(bar);        
+                } else if (q.type === "认识") {        
+                    box.appendChild(h("div", "wf-quiz-word", q.word));        
+                    if (q.pos) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));        
+                    }        
+                    const list = h("div", "wf-quiz-options");        
+                    q.options.forEach((opt) => {        
+                        const b = h("button", "wf-quiz-opt", opt.text);        
+                        b.type = "button";        
+                        b.addEventListener("click", () => submitReview(opt.correct ? srs.RATE.GOOD : srs.RATE.LOST));        
+                        list.appendChild(b);        
+                    });        
+                    box.appendChild(list);        
+                } else {        
+                    box.appendChild(h("div", "wf-quiz-prompt", q.prompt));        
+                    if (q.pos) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));        
+                    }        
+                    if (!review.revealed) {        
+                        const flip = h("button", "wf-btn wf-btn--primary", "翻面");        
+                        flip.type = "button";        
+                        flip.addEventListener("click", () => {        
+                            review.revealed = true;        
+                            render();        
+                        });        
+                        const bar = h("div", "wf-actions");        
+                        bar.appendChild(flip);        
+                        box.appendChild(bar);        
+                    } else {        
+                        box.appendChild(h("div", "wf-quiz-word", q.word));        
+                        if (q.ipa) {        
+                            box.appendChild(h("div", "wf-quiz-sub", q.ipa));        
+                        }        
+                        const bar = h("div", "wf-actions");        
+                        [[srs.RATE.GOOD, "记得"], [srs.RATE.HAZY, "模糊"], [srs.RATE.LOST, "忘了"]].forEach(([rate, label]) => {        
+                            const b = h("button", "wf-btn", label);        
+                            b.type = "button";        
+                            b.addEventListener("click", () => submitReview(rate));        
+                            bar.appendChild(b);        
+                        });        
+                        box.appendChild(bar);        
+                    }        
+                }        
+                
+                const quit = h("div", "wf-actions");        
+                const cancel = h("button", "wf-btn", isFert ? "不填了" : "不浇了");        
+                cancel.type = "button";        
+                cancel.addEventListener("click", () => {        
+                    const id = review.cardId;        
+                    review = null;        
+                    mode = "detail";        
+                    detailCard = cardById(id);        
+                    render();        
+                });        
+                quit.appendChild(cancel);        
+                box.appendChild(quit);        
+                
+                infoEl.appendChild(box);        
+            };        
+                
+            /** 结算结果的人话。不暴露天数（§6.1），只说阶段 / 叶量怎么变。 */        
+            const resultText = (out, isFert) => {        
+                if (!out.effective) {        
+                    return out.reason === "today"        
+                        ? (isFert ? "今天已经施过肥了" : "今天已经浇过这棵树了")        
+                            + " —— 再练不会让它长高（同日重复复习不改变调度）。"        
+                        : "还没到复习的时候 —— 提前复习不会缩短间隔，树不变。";        
+                }        
+                const e = out.effects;        
+                if (e.rating < srs.RATE.HAZY) {        
+                    return "没记住 —— 掉了几片叶（" + e.leafFrom + " → " + e.leafTo + "），明天再来。";        
+                }        
+                if (e.direction === "up") {        
+                    return "答对了 —— 这棵树长了一点（" + e.stageFrom + " → " + e.stageTo        
+                        + "，叶量 " + e.leafFrom + " → " + e.leafTo + "）。";        
+                }        
+                return "答对了 —— 记下了，间隔拉长后下次再浇（阶段 " + e.stageFrom + "，叶量 " + e.leafFrom + "）。";        
+            };        
+                
+            /* ---------- 总渲染 ---------- */        
+                
+            const render = () => {        
+                if (!root) {        
+                    return;        
+                }        
+                renderStatus();        
+                const isPreview = mode === "preview" && pending;        
+                const quietFoot = mode === "detail" || mode === "review";        
+                previewEl.hidden = !isPreview;        
+                stage.hidden = !!isPreview;        
+                footEl.hidden = !!isPreview;        
+                /* 详情/复习时隐藏页脚，但用 visibility 而非 display:none 保留布局高度 ——        
+                   stageHeight() 依赖 footEl.offsetHeight 求画布高度，页脚高度一缩水，返回林分后        
+                   分页求解就会变，页码跟着错。 */        
+                if (quietFoot && !isPreview) {        
+                    footEl.classList.add("wf-foot--quiet");        
+                } else {        
+                    footEl.classList.remove("wf-foot--quiet");        
+                }        
+                if (isPreview) {        
+                    infoEl.hidden = true;        
+                    renderPreview();        
+                    return;        
+                }        
+                if (mode === "review" && review) {        
+                    renderReview();        
+                    return;        
+                }        
+                if (mode === "detail" && detailCard) {        
+                    renderDetail();        
+                } else {        
+                    mode = "stand";        
+                    renderStand();        
+                }        
+            };        
+                
+            /* ---------- 扫描预览 → 确认种下 ---------- */        
+                
+            /**        
+             * 扫一遍园目录，把解析结果停在 pending 里给用户看。        
+             * 这一步**不写 store** —— 预览页上点「确认种下」才写。        
+             */        
+            const scan = async () => {        
+                const g = store.data.garden;        
+                if (!g) {        
+                    showMessage("先选择园目录", 3000, "error");        
+                    return;        
+                }        
+                if (scanning) {        
+                    return;        
+                }        
+                scanning = true;        
+                renderStatus();        
+                try {        
+                    const result = await scanGarden(g.notebook, g.path);        
+                    pending = {        
+                        garden: g,        
+                        result,        
+                        merged: mergeCards(store.data.cards, result.cards, {keepRemoved: true}),        
+                        at: Date.now(),        
+                    };        
+                    newHint = null;        
+                    mode = "preview";        
+                    detailCard = null;        
+                    review = null;        
+                } catch (e) {        
+                    console.error("[word-forest] 扫描失败：", e);        
+                    showMessage("扫描失败：" + e.message, 6000, "error");        
+                } finally {        
+                    scanning = false;        
+                }        
+                render();        
+            };        
+                
+            /** 用户点头：把预览里的结果写进插件状态并落盘。 */        
+            const confirmPlant = async () => {        
+                if (!pending) {        
+                    return;        
+                }        
+                const {garden, result, merged} = pending;        
+                const n = Object.keys(merged.cards).length;        
+                store.data.cards = merged.cards;        
+                store.data.garden = Object.assign({}, garden, {        
+                    plantedAt: new Date().toISOString(),        
+                    plantedCount: n,        
+                    lastStats: result.stats,        
+                });        
+                try {        
+                    await store.save();        
+                } catch (e) {        
+                    showMessage("保存失败：" + e.message, 6000, "error");        
+                    return;        
+                }        
+                pending = null;        
+                newHint = null;        
+                review = null;        
+                mode = "stand";        
+                page = 1;        
+                detailCard = null;        
+                render();        
+                showMessage("已种下 " + n + " 棵树（新增 " + merged.added.length        
+                    + " · 形态有变 " + merged.updated.length + " · 园里已删（树保留）" + merged.removed.length + "）", 5000, "info");        
+            };        
+                
+            const cancelPreview = () => {        
+                pending = null;        
+                newHint = null;        
+                review = null;        
+                mode = "stand";        
+                render();        
+            };        
+                
+            /**        
+             * 监听到新增 / 修改 / 删除：后台重扫一遍，真有形态变化才停在 pending 里提示。        
+             * 删除绝不移除树 —— mergeCards 用 keepRemoved，删掉的卡连同记忆状态原样保留。        
+             * 这里也不自动写 store —— 和手动扫描同一条规则：提示 → 预览 → 点「确认种下」才落盘。        
+             */        
+            const onGardenChange = async (events) => {        
+                if (!root || autoScanning || !events || !events.length) {        
+                    return;        
+                }        
+                const g = store.data.garden;        
+                /* 已有待确认结果（可能是用户自己扫出来的）就不覆盖；正在看预览更不打扰。 */        
+                if (!g || pending || mode === "preview") {        
+                    return;        
+                }        
+                autoScanning = true;        
+                try {        
+                    const result = await scanGarden(g.notebook, g.path);        
+                    const merged = mergeCards(store.data.cards, result.cards, {keepRemoved: true});        
+                    const ids = new Set();        
+                    events.forEach((e) => {        
+                        if (!e) {        
+                            return;        
+                        }        
+                        (e.ids || (e.id ? [e.id] : [])).forEach((id) => ids.add(String(id)));        
+                    });        
+                    const hasCreate = events.some((e) => e && e.kind === "create");        
+                    const hasDelete = events.some((e) => e && e.kind === "delete");        
+                    /* 首次扫描时 merged.added 是整片园 —— 提示里只报这次事件新建的那几张。 */        
+                    const added = ids.size ? merged.added.filter((id) => ids.has(id)) : merged.added;        
+                    const changed = added.concat(merged.updated);        
+                    if (!changed.length) {        
+                        if (hasDelete) {        
+                            showMessage("词林：词卡已删除，对应的树保留不变", 4000, "info");        
+                        }        
+                        return;     // 分组 / 空文档，或只是没改到形态        
+                    }        
+                    const onlyNew = hasCreate && !merged.updated.length && changed.length === added.length;        
+                    pending = {garden: g, result, merged, at: Date.now()};        
+                    newHint = {        
+                        count: changed.length,        
+                        words: changed.map((id) => merged.cards[id] && merged.cards[id].word).filter(Boolean),        
+                        label: onlyNew ? "新单词" : "词卡变化",        
+                        unit: onlyNew ? "棵" : "处",        
+                    };        
+                    renderStatus();        
+                    showMessage("词林：发现 " + changed.length + (onlyNew ? " 棵新树" : " 处词卡变化")        
+                        + "，点侧栏提示查看并种下", 6000, "info");        
+                } catch (e) {        
+                    console.error("[word-forest] 词卡变化后台重扫失败：", e);        
+                } finally {        
+                    autoScanning = false;        
+                }        
+            };        
+                
+            const renderPreview = () => {        
+                const {garden, result, merged} = pending;        
+                const stats = result.stats || {};        
+                const total = Object.keys(merged.cards).length;        
+                previewEl.replaceChildren();        
+                previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));        
+                previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));        
+                
+                const gridOf = (rows) => {        
+                    const grid = h("div", "wf-preview-grid");        
+                    rows.forEach(([k, v]) => {        
+                        const cell = h("div", "wf-preview-cell");        
+                        cell.appendChild(h("span", "wf-preview-k", k));        
+                        cell.appendChild(h("span", "wf-preview-v", String(v)));        
+                        grid.appendChild(cell);        
+                    });        
+                    return grid;        
+                };        
+                
+                previewGroups(stats).forEach((g) => {        
+                    const box = h("div", "wf-preview-group");        
+                    box.appendChild(h("div", "wf-preview-gtitle", g.title));        
+                    box.appendChild(gridOf(g.rows));        
+                    if (g.note) {        
+                        box.appendChild(h("div", "wf-preview-note", g.note));        
+                    }        
+                    previewEl.appendChild(box);        
+                });        
+                
+                /* 与已种下的卡合并的预演 —— 重扫不该丢复习进度 */        
+                const have = Object.keys(store.data.cards || {}).length;        
+                if (have) {        
+                    const box = h("div", "wf-preview-group");        
+                    box.appendChild(h("div", "wf-preview-gtitle", "与已种下的 " + have + " 棵合并"));        
+                    box.appendChild(gridOf([        
+                        ["新增", merged.added.length],        
+                        ["形态有变", merged.updated.length],        
+                        ["原样保留", merged.kept.length],        
+                        ["园里已删（树保留）", merged.removed.length],        
+                    ]));        
+                    box.appendChild(h("div", "wf-preview-note",        
+                        "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；文档删掉后这棵树也留着。"));        
+                    previewEl.appendChild(box);        
+                }        
+                
+                const sample = sampleOf(merged.cards, 6);        
+                if (sample.length) {        
+                    const box = h("div", "wf-preview-group");        
+                    box.appendChild(h("div", "wf-preview-gtitle", "抽样看看认得对不对"));        
+                    sample.forEach((s) => {        
+                        const row = h("div", "wf-preview-sample");        
+                        row.appendChild(h("span", "wf-preview-word", s.word));        
+                        row.appendChild(h("span", "wf-preview-pos", s.pos));        
+                        row.appendChild(h("span", "wf-preview-sense", [s.ipa, s.sense].filter(Boolean).join("  ")));        
+                        box.appendChild(row);        
+                    });        
+                    previewEl.appendChild(box);        
+                }        
+                
+                const actions = h("div", "wf-actions");        
+                const ok = h("button", "wf-btn wf-btn--primary", total > 0 ? "确认种下 " + total + " 棵" : "没有可种的词卡");        
+                ok.type = "button";        
+                ok.disabled = total <= 0;        
+                ok.addEventListener("click", confirmPlant);        
+                const cancel = h("button", "wf-btn", "取消");        
+                cancel.type = "button";        
+                cancel.addEventListener("click", cancelPreview);        
+                actions.appendChild(ok);        
+                actions.appendChild(cancel);        
+                previewEl.appendChild(actions);        
+            };        
+                
+            /* ---------- 选园目录 ---------- */        
+                
+            const openPicker = async () => {        
+                let notebooks = [];        
+                try {        
+                    const d = await api.lsNotebooks();        
+                    notebooks = ((d && d.notebooks) || []).filter((n) => !n.closed);        
+                } catch (e) {        
+                    showMessage("读取笔记本失败：" + e.message, 6000, "error");        
+                    return;        
+                }        
+                if (!notebooks.length) {        
+                    showMessage("没有可用的笔记本", 4000, "error");        
+                    return;        
+                }        
+                
+                const dialog = new Dialog({        
+                    title: "选择园目录（词卡所在的目录）",        
+                    content: '<div class="wf-picker" data-role="picker"></div>',        
+                    width: "560px",        
+                    height: "480px",        
+                });        
+                const box = dialog.element.querySelector('[data-role="picker"]');        
+                const side = h("div", "wf-picker-side");        
+                const main = h("div", "wf-picker-main");        
+                box.appendChild(side);        
+                box.appendChild(main);        
+                
+                let notebook = notebooks[0];        
+                let path = "/";        
+                let trail = [];        
+                
+                const choose = async () => {        
+                    const name = trail.length ? trail[trail.length - 1].name : notebook.name;        
+                    store.data.garden = {        
+                        notebook: notebook.id,        
+                        notebookName: notebook.name,        
+                        path,        
+                        name,        
+                    };        
+                    try {        
+                        await store.save();        
+                    } catch (e) {        
+                        showMessage("保存失败：" + e.message, 6000, "error");        
+                        return;        
+                    }        
+                    dialog.destroy();        
+                    pending = null;        
+                    newHint = null;        
+                    page = 1;        
+                    mode = "stand";        
+                    render();        
+                    showMessage("已选园目录：" + name + " —— 点「扫描预览」看解析结果，确认后种下", 4000, "info");        
+                };        
+                
+                const drawMain = async () => {        
+                    main.replaceChildren();        
+                    main.appendChild(h("div", "wf-picker-path",        
+                        notebook.name + (trail.length ? " / " + trail.map((t) => t.name).join(" / ") : "")));        
+                    const bar = h("div", "wf-actions");        
+                    const here = h("button", "wf-btn wf-btn--primary", "就选这里");        
+                    here.type = "button";        
+                    here.addEventListener("click", choose);        
+                    bar.appendChild(here);        
+                    if (trail.length) {        
+                        const up = h("button", "wf-btn", "上一级");        
+                        up.type = "button";        
+                        up.addEventListener("click", () => {        
+                            trail.pop();        
+                            path = trail.length ? trail[trail.length - 1].path : "/";        
+                            drawMain();        
+                        });        
+                        bar.appendChild(up);        
+                    }        
+                    main.appendChild(bar);        
+                
+                    const list = h("div", "wf-picker-list");        
+                    main.appendChild(list);        
+                    let docs = [];        
+                    try {        
+                        docs = await listDocs(notebook.id, path);        
+                    } catch (e) {        
+                        list.appendChild(h("div", "wf-empty", "读取文档失败：" + e.message));        
+                        return;        
+                    }        
+                    const here2 = docs.filter((d) => d.depth === (trail.length ? trail.length : 0));        
+                    if (!here2.length) {        
+                        list.appendChild(h("div", "wf-empty", "这里没有文档"));        
+                        return;        
+                    }        
+                    here2.forEach((d) => {        
+                        const row = h("button", "wf-picker-row");        
+                        row.type = "button";        
+                        row.appendChild(h("span", "wf-picker-name", d.name));        
+                        row.addEventListener("click", () => {        
+                            trail.push({name: d.name, path: d.path});        
+                            path = d.path;        
+                            drawMain();        
+                        });        
+                        list.appendChild(row);        
+                    });        
+                };        
+                
+                const drawSide = () => {        
+                    side.replaceChildren();        
+                    side.appendChild(h("div", "wf-picker-title", "笔记本"));        
+                    notebooks.forEach((n) => {        
+                        const row = h("button", "wf-picker-row" + (n.id === notebook.id ? " wf-on" : ""));        
+                        row.type = "button";        
+                        row.appendChild(h("span", "wf-picker-name", n.name));        
+                        row.addEventListener("click", () => {        
+                            notebook = n;        
+                            path = "/";        
+                            trail = [];        
+                            drawSide();        
+                            drawMain();        
+                        });        
+                        side.appendChild(row);        
+                    });        
+                };        
+                
+                drawSide();        
+                await drawMain();        
+            };        
+                
+            /* ---------- 挂载 / 卸载 ---------- */        
+                
+            const mount = (element) => {        
+                root = h("div", "wf-panel");        
+                
+                const head = h("div", "wf-head");        
+                head.appendChild(h("div", "wf-title", "词林"));        
+                const actions = h("div", "wf-actions");        
+                const pick = h("button", "wf-btn", "选择园目录");        
+                pick.type = "button";        
+                pick.addEventListener("click", openPicker);        
+                actions.appendChild(pick);        
+                scanBtn = h("button", "wf-btn wf-btn--primary", "扫描预览");        
+                scanBtn.type = "button";        
+                scanBtn.addEventListener("click", scan);        
+                actions.appendChild(scanBtn);        
+                head.appendChild(actions);        
+                headEl = head;        
+                root.appendChild(head);        
+                
+                statusEl = h("div", "wf-status");        
+                root.appendChild(statusEl);        
+                
+                stage = h("div", "wf-stage");        
+                canvas = h("div", "wf-canvas");        
+                fxLayer = h("div", "wf-fx-layer");        
+                hotLayer = h("div", "wf-hot-layer");        
+                labelLayer = h("div", "wf-label-layer");        
+                tip = h("div", "wf-tip");        
+                tip.hidden = true;        
+                stage.appendChild(canvas);        
+                stage.appendChild(fxLayer);        
+                stage.appendChild(hotLayer);        
+                stage.appendChild(labelLayer);        
+                stage.appendChild(tip);        
+                root.appendChild(stage);        
+                
+                infoEl = h("div", "wf-info");        
+                infoEl.hidden = true;        
+                root.appendChild(infoEl);        
+                
+                previewEl = h("div", "wf-preview");        
+                previewEl.hidden = true;        
+                root.appendChild(previewEl);        
+                
+                footEl = h("div", "wf-foot");        
+                pagerEl = h("div", "wf-pager");        
+                metricsEl = h("div", "wf-metrics");        
+                footEl.appendChild(pagerEl);        
+                footEl.appendChild(metricsEl);        
+                root.appendChild(footEl);        
+                
+                element.replaceChildren(root);        
+                render();        
+                
+                /* 首帧：能读到高度就直接铺满；读不到就交给 ResizeObserver 在布局就绪那一刻补绘。        
+                   两条路都走 ensureStandFits 的去重，不会重复渲染。 */        
+                ensureStandFits();        
+                if (typeof ResizeObserver !== "undefined") {        
+                    ro = new ResizeObserver(() => ensureStandFits());        
+                    ro.observe(root);        
+                }        
+                return root;        
+            };        
+                
+            /**        
+             * 面板高度一就绪就按真实高度重绘林分。        
+             * mount 那一刻 root.clientHeight 常为 0（dock 还没量好），stageHeight() 退回 0，        
+             * 求解器只能画自然高度的几行。这里等到布局稳定再绘一次，用户看到的「第一帧」        
+             * 就是铺满整块面板的版本，而不是先薄薄几行再跳变。        
+             */        
+            const ensureStandFits = () => {        
+                if (!root || mode !== "stand") {        
+                    return;        
+                }        
+                const h = Math.round(root.clientHeight || 0);        
+                const w = Math.max(320, Math.round(stage.clientWidth || 560));        
+                const changed = h !== lastFittedH || !gardenSize || w !== gardenSize.width;        
+                if (!h || !changed) {        
+                    return;        
+                }        
+                lastFittedH = h;        
+                /* 面板真的变了尺寸（首次就绪 / 用户拖 dock）：丢弃旧园区尺寸，下一次绘制重测。        
+                   翻页与详情往返不会走到这里（h 没变），园区缓存保持不动。 */        
+                gardenSize = null;        
+                clearTimeout(resizeTimer);        
+                render();        
+            };        
+                
+            const resize = () => {        
+                if (!root || mode !== "stand") {        
+                    return;        
+                }        
+                /* dock 报尺寸变化时给浏览器一帧完成布局；但首次拿到高度要立刻铺满 */        
+                clearTimeout(resizeTimer);        
+                resizeTimer = setTimeout(ensureStandFits, 20);        
+            };        
+                
+            const destroy = () => {        
+                clearTimeout(resizeTimer);        
+                if (ro) {        
+                    ro.disconnect();        
+                    ro = null;        
+                }        
+                lastFittedH = 0;        
+                gardenSize = null;        
+                pending = null;        
+                review = null;        
+                if (root && root.parentNode) {        
+                    root.parentNode.removeChild(root);        
+                }        
+                root = null;        
+            };        
+                
+            return {mount, render, resize, destroy, onGardenChange};        
+        };        
+                
         module.exports = {createPanel, DOC_ID_RE};
     };
 
@@ -4540,7 +4647,7 @@
          *   · **预览不落盘**：扫描结果只停在面板的局部变量里，用户确认之前 store.data.cards 一个字节都不动。
          *   · **重扫不丢记忆**：形态参数（词性 / 音节 / 词缀 / 语源 / 引用 …）一律用新解析的覆盖，
          *     记忆状态（阶段 / 叶量 / 逾期 / 已摘果）保留旧值 —— 重新扫描不该把人刚复习出来的进度抹掉。
-         *     园里已经删掉的卡随之移除，不留幽灵树。
+         *     默认园里删掉的卡也移除；传 {keepRemoved: true} 时保留这些树的原样（插件的监听重扫走这条）。
          */
         const {emptyCard} = require("./cards.js");
         const {newSrs} = require("./srs.js");
@@ -4565,9 +4672,11 @@
          *
          * @param {Object} prev    现有的 文档 ID → Card（可为空对象）
          * @param {Object} scanned 本次扫描解析出的 文档 ID → Card
+         * @param {Object} [opt]   {keepRemoved?: boolean} —— 文档已删的树是否保留（默认移除）
          * @returns {{cards: Object, added: string[], updated: string[], kept: string[], removed: string[]}}
          */
-        const mergeCards = (prev, scanned) => {
+        const mergeCards = (prev, scanned, opt) => {
+            const keepRemoved = !!(opt && opt.keepRemoved);
             const old = prev || {};
             const fresh = scanned || {};
             const cards = {};
@@ -4599,6 +4708,12 @@
             });
         
             const removed = Object.keys(old).filter((id) => !(id in fresh));
+            /* 删了文档不等于不要这棵树 —— 监听重扫走这条：树连同记忆状态原封不动留着。 */
+            if (keepRemoved) {
+                removed.forEach((id) => {
+                    cards[id] = old[id];
+                });
+            }
         
             return {cards, added, updated, kept, removed};
         };
@@ -5656,6 +5771,212 @@
         };
         
         module.exports = {createStore, defaults, migrate, STORAGE_NAME, DATA_VERSION};
+    };
+
+    /* ==================== src/watch.js ==================== */
+    __mods["watch.js"] = function (module, exports, require) {
+        /**
+         * 监听园里词卡文档的新增 / 修改 / 删除。
+         *
+         * 只做三件事：
+         *   1. 从 ws-main 里挑出内核广播的相关事件，归一化成 {kind, id, ids, path, box}；
+         *   2. 判断事件跟不跟 —— 新建按园目录 + 笔记本过滤，修改 / 删除按「已种下的卡片 ID」过滤；
+         *   3. 把短时间内的多个事件攒成一次回调（建文档 → 写卡片、连续打字都有先后，太早扫会被半成品误导）。
+         *
+         * 这里不扫、不写 store、不碰 DOM —— 真正的「后台重扫 → 提示 → 点确认才生效」在 panel。
+         * 纯模块：事件总线、定时器都能从外面注入，Node 里直接测。
+         */
+        
+        /** 内核广播命令 → 事件类别。见 kernel/model/push_reload.go、util/websocket.go、model/file.go。 */
+        const EVENT_KINDS = {
+            create: "create", createdailynote: "create", li2doc: "create",
+            savedoc: "change", rename: "change",
+            removeDoc: "delete",
+        };
+        const CREATE_CMDS = ["create", "createdailynote", "li2doc"];
+        const CHANGE_CMDS = ["savedoc", "rename"];
+        const DELETE_CMDS = ["removeDoc"];
+        
+        /** 建完文档到卡片内容落库之间留的缓冲时间。 */
+        const DEFAULT_DELAY = 1200;
+        
+        /**
+         * 路径是否落在园内。园根用思源的 ID 路径（/文档ID），"/" 表示整本笔记本。
+         * 用「同路径或子路径」判断，不做包含匹配 —— 别把 /英语/单词2 也算进 /英语/单词。
+         */
+        const inGarden = (root, path) => {
+            const p = String(path || "");
+            if (!p) {
+                return false;
+            }
+            const r = String(root || "/");
+            if (r === "/" || r === "") {
+                return true;
+            }
+            const base = r.replace(/\/+$/, "");
+            return p === base || p.startsWith(base + "/");
+        };
+        
+        /** 思源的文档路径末段就是文档 ID（xxx.sy），内核的 create 广播里没带 id 时从这里取。 */
+        const idFromPath = (path) => {
+            const parts = String(path || "").split("/").filter(Boolean);
+            return (parts[parts.length - 1] || "").replace(/\.sy$/i, "");
+        };
+        
+        /** box 字段可能是对象（create / rename）也可能是纯 ID 字符串。 */
+        const boxIdOf = (box) => String((box && typeof box === "object" ? box.id : box) || "");
+        
+        /**
+         * 一条 ws-main 事件归一化成 {kind, id, ids, path, box}；跟词卡无关的返回 null。
+         */
+        const createInfo = (detail) => {
+            const d = detail || {};
+            const kind = EVENT_KINDS[d.cmd];
+            if (!kind) {
+                return null;
+            }
+            const data = d.data || {};
+        
+            if (kind === "create") {
+                if (data.listDocTree === false) {
+                    return null;      // 隐藏文档不是词卡
+                }
+                const box = boxIdOf(data.box);
+                const path = String(data.path || "");
+                if (!box || !path) {
+                    return null;
+                }
+                const id = String(data.id || idFromPath(path));
+                return {kind, id, ids: [id], path, box};
+            }
+        
+            if (kind === "change") {
+                /* savedoc：{rootID}；rename：{id, box, path, title}。都不带园路径，
+                   所以由调用方按「已种下的卡片 ID」过滤。 */
+                const id = String(d.cmd === "rename" ? data.id : data.rootID || "");
+                if (!id) {
+                    return null;
+                }
+                return {
+                    kind, id, ids: [id],
+                    path: String(data.path || ""),
+                    box: boxIdOf(data.box),
+                };
+            }
+        
+            /* removeDoc：{ids: [...]}。删除事件没有路径与笔记本，只能按卡片 ID 过滤。 */
+            const ids = Array.isArray(data.ids) ? data.ids.map(String).filter(Boolean) : [];
+            if (!ids.length) {
+                return null;
+            }
+            return {kind, id: ids[0], ids, path: "", box: ""};
+        };
+        
+        /**
+         * @param ctx {{
+         *   eventBus: Object,                  // 思源插件的 eventBus，需有 on/off
+         *   garden: Function|Object,           // 当前园 {notebook, path}；函数则每次事件都读最新的
+         *   cardIds: Function|Array|Object,    // 已种下的卡片 ID；修改 / 删除事件靠它过滤
+         *   onNew: Function,                   // flush 时回调，参数是本次攒下的事件数组
+         *   delay?: number, setTimeout?: Function, clearTimeout?: Function
+         * }}
+         */
+        const createWatcher = (ctx) => {
+            const eventBus = ctx.eventBus;
+            const delay = typeof ctx.delay === "number" ? ctx.delay : DEFAULT_DELAY;
+            const setTimer = ctx.setTimeout || ((fn, ms) => setTimeout(fn, ms));
+            const clearTimer = ctx.clearTimeout || ((id) => clearTimeout(id));
+            const gardenOf = () => (typeof ctx.garden === "function" ? ctx.garden() : ctx.garden);
+            const cardIdsOf = () => {
+                const v = typeof ctx.cardIds === "function" ? ctx.cardIds() : ctx.cardIds;
+                if (!v) {
+                    return null;
+                }
+                if (Array.isArray(v)) {
+                    return new Set(v.map(String));
+                }
+                if (v instanceof Set) {
+                    return new Set(Array.from(v, String));
+                }
+                if (typeof v === "object") {
+                    return new Set(Object.keys(v));
+                }
+                return null;
+            };
+        
+            let queued = [];
+            let timer = null;
+            let stopped = false;
+        
+            const flush = () => {
+                if (stopped || !queued.length) {
+                    return;
+                }
+                const batch = queued;
+                queued = [];
+                timer = null;
+                return ctx.onNew(batch);
+            };
+        
+            const arm = () => {
+                if (timer) {
+                    clearTimer(timer);
+                }
+                timer = setTimer(flush, delay);
+            };
+        
+            const handler = (event) => {
+                if (stopped) {
+                    return;
+                }
+                const info = createInfo(event && event.detail);
+                if (!info) {
+                    return;
+                }
+                if (info.kind === "create") {
+                    const g = gardenOf();
+                    if (!g || !g.notebook || String(g.notebook) !== info.box) {
+                        return;
+                    }
+                    if (!inGarden(g.path, info.path)) {
+                        return;
+                    }
+                } else {
+                    /* 改 / 删事件没有可靠的路径信息：只认已经种下的卡片。
+                       这样别的文件怎么改都不会惊动这片林子。 */
+                    const known = cardIdsOf();
+                    if (!known || !info.ids.some((id) => known.has(id))) {
+                        return;
+                    }
+                }
+                queued.push(info);
+                arm();
+            };
+        
+            eventBus.on("ws-main", handler);
+            return {
+                handler,
+                flush,
+                /** 供测试与状态显示：还没 flush 的事件。 */
+                pending: () => queued.slice(),
+                destroy: () => {
+                    stopped = true;
+                    if (timer) {
+                        clearTimer(timer);
+                        timer = null;
+                    }
+                    queued = [];
+                    if (eventBus && typeof eventBus.off === "function") {
+                        eventBus.off("ws-main", handler);
+                    }
+                },
+            };
+        };
+        
+        module.exports = {
+            EVENT_KINDS, CREATE_CMDS, CHANGE_CMDS, DELETE_CMDS, DEFAULT_DELAY,
+            inGarden, idFromPath, boxIdOf, createInfo, createWatcher,
+        };
     };
 
     var __entry = __require("./main.js");

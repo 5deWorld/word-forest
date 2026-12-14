@@ -9,6 +9,7 @@
 const {Plugin} = require("siyuan");
 const {createStore} = require("./store.js");
 const {createPanel} = require("./panel.js");
+const {createWatcher} = require("./watch.js");
 
 const DOCK_TYPE = "word-forest";
 
@@ -23,6 +24,23 @@ module.exports = class WordForest extends Plugin {
     onload() {
         this.store = createStore(this);
         this.panel = null;
+        /* 面板没打开时听到的变化先攒着，等 dock 挂载后交给面板处理。 */
+        this.queuedChanges = [];
+        if (this.eventBus) {
+            this.watcher = createWatcher({
+                eventBus: this.eventBus,
+                garden: () => this.store.data.garden,
+                /* 改 / 删广播没有路径，靠已种下的卡片 ID 认领。 */
+                cardIds: () => Object.keys(this.store.data.cards || {}),
+                onNew: (batch) => {
+                    if (this.panel) {
+                        this.panel.onGardenChange(batch);
+                    } else {
+                        this.queuedChanges.push(...batch);
+                    }
+                },
+            });
+        }
 
         this.addDock({
             config: {
@@ -36,6 +54,11 @@ module.exports = class WordForest extends Plugin {
             init: (custom) => {
                 this.panel = createPanel({store: this.store, app: this.app});
                 this.panel.mount(custom.element);
+                if (this.queuedChanges.length) {
+                    const batch = this.queuedChanges;
+                    this.queuedChanges = [];
+                    this.panel.onGardenChange(batch);
+                }
             },
             resize: () => {
                 if (this.panel) {
@@ -64,6 +87,11 @@ module.exports = class WordForest extends Plugin {
     }
 
     onunload() {
+        if (this.watcher) {
+            this.watcher.destroy();
+            this.watcher = null;
+            this.queuedChanges = [];
+        }
         if (this.panel) {
             this.panel.destroy();
             this.panel = null;

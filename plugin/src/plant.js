@@ -8,7 +8,7 @@
  *   · **预览不落盘**：扫描结果只停在面板的局部变量里，用户确认之前 store.data.cards 一个字节都不动。
  *   · **重扫不丢记忆**：形态参数（词性 / 音节 / 词缀 / 语源 / 引用 …）一律用新解析的覆盖，
  *     记忆状态（阶段 / 叶量 / 逾期 / 已摘果）保留旧值 —— 重新扫描不该把人刚复习出来的进度抹掉。
- *     园里已经删掉的卡随之移除，不留幽灵树。
+ *     默认园里删掉的卡也移除；传 {keepRemoved: true} 时保留这些树的原样（插件的监听重扫走这条）。
  */
 const {emptyCard} = require("./cards.js");
 const {newSrs} = require("./srs.js");
@@ -33,9 +33,11 @@ const shapeChanged = (a, b) => {
  *
  * @param {Object} prev    现有的 文档 ID → Card（可为空对象）
  * @param {Object} scanned 本次扫描解析出的 文档 ID → Card
+ * @param {Object} [opt]   {keepRemoved?: boolean} —— 文档已删的树是否保留（默认移除）
  * @returns {{cards: Object, added: string[], updated: string[], kept: string[], removed: string[]}}
  */
-const mergeCards = (prev, scanned) => {
+const mergeCards = (prev, scanned, opt) => {
+    const keepRemoved = !!(opt && opt.keepRemoved);
     const old = prev || {};
     const fresh = scanned || {};
     const cards = {};
@@ -67,6 +69,12 @@ const mergeCards = (prev, scanned) => {
     });
 
     const removed = Object.keys(old).filter((id) => !(id in fresh));
+    /* 删了文档不等于不要这棵树 —— 监听重扫走这条：树连同记忆状态原封不动留着。 */
+    if (keepRemoved) {
+        removed.forEach((id) => {
+            cards[id] = old[id];
+        });
+    }
 
     return {cards, added, updated, kept, removed};
 };

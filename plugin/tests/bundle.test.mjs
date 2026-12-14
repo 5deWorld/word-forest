@@ -150,6 +150,22 @@ check("onunload 幂等（面板没挂载也不报错）", () => {
     plugin.onunload();
 });
 
+check("onload 订阅新增文档，onunload 退订", () => {
+    const cls = loadBundle();
+    const on = [], off = [];
+    const eventBus = {
+        on(type) { on.push(type); },
+        off(type) { off.push(type); },
+    };
+    const plugin = new cls({app: {}, name: "word-forest", displayName: "词林", i18n: {}, eventBus});
+    plugin.onload();
+    assert(plugin.watcher, "应创建新增文档监听器");
+    assert(on.includes("ws-main"), "应订阅 ws-main，实际：" + on.join(","));
+    plugin.onunload();
+    assert(off.includes("ws-main"), "卸载应退订 ws-main");
+    assert(plugin.watcher === null, "卸载后监听器应清空");
+});
+
 check("找不到模块时给出可读的错误", () => {
     const mod = {exports: {}};
     const broken = code.replace('__require("./main.js")', '__require("./nope.js")');

@@ -113,6 +113,15 @@ check("园里删掉的卡随之移除，不留幽灵树", () => {
     eq(Object.keys(r.cards), [ID_A], "结果里只剩 A");
 });
 
+check("keepRemoved：文档删掉的树连同记忆状态原样保留", () => {
+    const prev = {[ID_A]: planted(ID_A, "analyze"), [ID_B]: planted(ID_B, "analysis")};
+    const r = PL.mergeCards(prev, {[ID_A]: scanned(ID_A, "analyze")}, {keepRemoved: true});
+    eq(r.removed, [ID_B], "仍要报告文档已删");
+    eq(Object.keys(r.cards).sort(), [ID_A, ID_B].sort(), "树不能消失");
+    eq(r.cards[ID_B].stage, prev[ID_B].stage, "复习阶段原样保留");
+    eq(r.cards[ID_B].pickedIdx, prev[ID_B].pickedIdx, "已摘果原样保留");
+});
+
 check("合并：新增 / 更新 / 保留 / 移除 各归各位", () => {
     const prev = {
         [ID_A]: planted(ID_A, "analyze"),
