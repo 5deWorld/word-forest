@@ -357,7 +357,7 @@ await check("监听新词：提示后确认才种下，确认前不写盘", asyn
     chip.click();
     await tick();
     assert(byClass(host, "wf-preview")[0].hidden === false, "点提示应进预览页");
-    assert(buttonByText(host, "确认种下 4 棵"), "预览应含 3 张旧卡 + 1 张新卡");
+    assert(buttonByText(host, "确认种下 4 棵"), "空园首次扫描，4 张全是待种下");
     buttonByText(host, "确认种下").click();
     await tick();
     eq(Object.keys(store.data.cards).sort(), [D1, D2, D3, D5].sort(), "确认后才写入新卡");
@@ -495,7 +495,20 @@ await check("重扫：保留复习进度，只更新形态", async () => {
     await tick();
     const preview = byClass(host, "wf-preview")[0];
     assert(textOf(preview).includes("与已种下的 3 棵合并"), "预览应显示合并预演：" + textOf(preview));
-    assert(buttonByText(host, "确认种下 4 棵"), "新增一张后应种 4 棵");
+    assert(buttonByText(host, "确认种下 1 棵"), "新增一张就只报 1 棵待种下，不报合并后的 4 棵");
+    /* 统计格也必须是新卡口径：只有 analyst 一张，词卡 1、单词 1、短语 0 */
+    const freshGroup = byClass(preview, "wf-preview-group").find((g) => textOf(g).includes("待种下的新词卡"));
+    assert(freshGroup, "应有「待种下的新词卡」分组");
+    const vals = {};
+    byClass(freshGroup, "wf-preview-cell").forEach((cell) => {
+        const ks = byClass(cell, "wf-preview-k"), vs = byClass(cell, "wf-preview-v");
+        if (ks[0] && vs[0]) {
+            vals[ks[0]._text] = vs[0]._text;
+        }
+    });
+    eq(vals["词卡"], "1", "预览词卡数只算新卡，不含已种下的 3 棵");
+    eq(vals["单词"], "1", "analyst 不带空格，算单词");
+    eq(vals["短语"], "0", "新卡里没有短语");
     buttonByText(host, "确认种下").click();
     await tick();
 

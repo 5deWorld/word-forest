@@ -15,7 +15,7 @@ const core = require("./core.js");
 const {buildStand} = require("./stand.js");
 const {sampleCards, cardToParams} = require("./cards.js");
 const {listDocs, scanGarden} = require("./parser.js");
-const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");
+const {mergeCards, previewGroups, pendingStats, sampleOf, freshCount} = require("./plant.js");
 const srs = require("./srs.js");
 const api = require("./api.js");
 const {Dialog, showMessage, openTab} = require("siyuan");
@@ -922,7 +922,7 @@ const createPanel = (ctx) => {
         page = 1;
         detailCard = null;
         render();
-        showMessage("已种下 " + n + " 棵树（新增 " + merged.added.length
+        showMessage("新种下 " + merged.added.length + " 棵（园内共 " + n + " 棵"
             + " · 形态有变 " + merged.updated.length + " · 园里已删（树保留）" + merged.removed.length + "）", 5000, "info");
     };
 
@@ -991,7 +991,10 @@ const createPanel = (ctx) => {
     const renderPreview = () => {
         const {garden, result, merged} = pending;
         const stats = result.stats || {};
-        const total = Object.keys(merged.cards).length;
+        /* 预览与按钮都只算「待种下」的新卡，已种下的树不重复计入。
+           诊断组（引用 / 漂移 / 缺栏）仍展示整园解析情况，那是解析器体检，不是种树清单。 */
+        const toPlant = merged.added.length;
+        const freshStats = pendingStats(result.cards, merged.added);
         previewEl.replaceChildren();
         previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));
         previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));
@@ -1007,7 +1010,22 @@ const createPanel = (ctx) => {
             return grid;
         };
 
-        previewGroups(stats).forEach((g) => {
+        const groups = previewGroups(stats);
+        /* 第一组换成「待种下」口径：只数这次要点确认才新增的卡。
+           后面的诊断组（跳过 / 引用 / 漂移 / 缺栏）仍用全园 stats —— 那是解析器体检表。 */
+        groups[0] = {
+            key: "cards",
+            title: "待种下的新词卡",
+            rows: [
+                ["文档", freshStats.docs],
+                ["词卡", freshStats.cards],
+                ["单词", freshStats.words],
+                ["短语", freshStats.phrases],
+                ["专有名词", freshStats.properNouns],
+            ],
+            note: "只统计这次要点确认才新增的卡；已种下的 " + Object.keys(store.data.cards || {}).length + " 棵树不计入。",
+        };
+        groups.forEach((g) => {
             const box = h("div", "wf-preview-group");
             box.appendChild(h("div", "wf-preview-gtitle", g.title));
             box.appendChild(gridOf(g.rows));
@@ -1033,10 +1051,17 @@ const createPanel = (ctx) => {
             previewEl.appendChild(box);
         }
 
-        const sample = sampleOf(merged.cards, 6);
+        /* 抽样只看这次要新种的卡 —— 已种下的树不该混进来。 */
+        const newCards = {};
+        merged.added.forEach((id) => {
+            if (result.cards[id]) {
+                newCards[id] = result.cards[id];
+            }
+        });
+        const sample = sampleOf(newCards, 6);
         if (sample.length) {
             const box = h("div", "wf-preview-group");
-            box.appendChild(h("div", "wf-preview-gtitle", "抽样看看认得对不对"));
+            box.appendChild(h("div", "wf-preview-gtitle", "新词抽样：看看认得对不对"));
             sample.forEach((s) => {
                 const row = h("div", "wf-preview-sample");
                 row.appendChild(h("span", "wf-preview-word", s.word));
@@ -1048,9 +1073,20 @@ const createPanel = (ctx) => {
         }
 
         const actions = h("div", "wf-actions");
-        const ok = h("button", "wf-btn wf-btn--primary", total > 0 ? "确认种下 " + total + " 棵" : "没有可种的词卡");
+        /* 主数字只报未播种的新卡。没有新卡但形态有变时仍要能确认（否则监听到的修改落不了盘），
+           这时文案写明「只更新、不新种」，按钮文案仍以「确认种下 0 棵」开头保持可预期。 */
+        const changes = merged.updated.length + merged.removed.length;
+        let okLabel;
+        if (toPlant > 0) {
+            okLabel = "确认种下 " + toPlant + " 棵";
+        } else if (changes > 0) {
+            okLabel = "确认种下 0 棵（只更新 " + changes + " 处）";
+        } else {
+            okLabel = "没有新词可种";
+        }
+        const ok = h("button", "wf-btn wf-btn--primary", okLabel);
         ok.type = "button";
-        ok.disabled = total <= 0;
+        ok.disabled = toPlant <= 0 && changes <= 0;
         ok.addEventListener("click", confirmPlant);
         const cancel = h("button", "wf-btn", "取消");
         cancel.type = "button";

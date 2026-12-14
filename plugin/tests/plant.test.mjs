@@ -203,6 +203,32 @@ check("预览分组：真实夹具的 stats 各组数字对得上", () => {
     });
 });
 
+/* ---------- pendingStats ---------- */
+
+check("待种下统计：只数传入的新卡，口径与解析器一致", () => {
+    const cards = {
+        a: Object.assign(emptyCard("analyze", "a"), {pos: "v."}),
+        b: Object.assign(emptyCard("analysis", "b"), {pos: "n"}),
+        c: Object.assign(emptyCard("figure out", "c"), {pos: "phr"}),
+        d: Object.assign(emptyCard("Shandong Normal University", "d"), {pos: "pn"}),
+    };
+    const s = PL.pendingStats(cards, ["a", "c"]);
+    eq(s.docs, 2, "文档 = 新卡数");
+    eq(s.cards, 2, "词卡 = 新卡数");
+    eq(s.words, 1, "analyze 算单词，figure out 带空格不算");
+    eq(s.phrases, 1, "短语 1");
+    eq(s.properNouns, 0, "专名不在新卡里就不计入");
+});
+
+check("待种下统计：空新卡列表全为 0，忽略找不到的 ID", () => {
+    const cards = {a: emptyCard("a", "a")};
+    const s = PL.pendingStats(cards, []);
+    eq(s.cards, 0, "空列表");
+    eq(s.words, 0, "空列表单词数");
+    const s2 = PL.pendingStats(cards, ["a", "missing"]);
+    eq(s2.cards, 1, "找不到的 ID 该忽略");
+});
+
 /* ---------- sampleOf ---------- */
 
 check("抽样：按字母序均匀取，释义过长截断", () => {

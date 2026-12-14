@@ -15,7 +15,7 @@
 
 ## 使用
 
-1. 面板头部 **选择园目录** → **扫描预览** → **确认种下**（确认前不写盘）
+1. 面板头部 **选择园目录** → **扫描预览** → **确认种下**（确认前不写盘；预览统计与按钮数字只算还没种下的新卡，已种下的树不计入）
 2. 之后园目录里的词卡新增 / 修改 / 删除：插件后台重扫，状态栏提示变化；点开预览、**确认种下**才写盘
 3. 点开一棵树 → 详情页点「浇水」或「施肥」开始复习
 
@@ -48,7 +48,7 @@ node tools/extract-core.mjs   # 改了原型后重新生成 src/core.js
 
 ## 版本发布
 
-插件已在 [社区集市仓库](https://github.com/siyuan-note/bazaar) 的 `plugins.txt` 中登记（`5deWorld/word-forest`）。发新版：提升 `plugin.json` 的 `version`（semver）→ `node build.mjs` → 在 GitHub 建 Release（tag 用版本号，如 `v1.0.0`）并上传 `package.zip`。集市读 Latest Release，预发布不会被索引；`name` 须与仓库名一致，语言键用 BCP 47（`zh-CN`）。
+插件已在 [社区集市仓库](https://github.com/siyuan-note/bazaar) 的 `plugins.txt` 中登记（`5deWorld/word-forest`）。发新版：提升 `plugin.json` 的 `version`（semver）→ `node build.mjs` → 在 GitHub 建 Release（tag 用版本号，如 `v1.2.0`）并上传 `package.zip`。集市读 Latest Release，预发布不会被索引；`name` 须与仓库名一致，语言键用 BCP 47（`zh-CN`）。
 
 ## 许可证
 

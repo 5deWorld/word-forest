@@ -80,6 +80,28 @@ const mergeCards = (prev, scanned, opt) => {
 };
 
 /**
+ * 只统计「待种下」的新卡的识别数量，口径与 parser 的 stats 一致。
+ * 预览页的「词卡 / 单词 / 短语 / 专有名词」用它代替全量 stats ——
+ * 已经种下的树不算在这次要点确认的范围里。
+ *
+ * @param {Object} cards 本次解析出的 文档 ID → Card（全量）
+ * @param {string[]} ids 待种下的卡片 ID（通常是 mergeCards().added）
+ * @returns {{docs:number, cards:number, words:number, phrases:number, properNouns:number}}
+ */
+const pendingStats = (cards, ids) => {
+    const list = (ids || []).map((id) => cards && cards[id]).filter(Boolean);
+    const count = (pred) => list.filter(pred).length;
+    const n = list.length;
+    return {
+        docs: n,
+        cards: n,
+        words: count((c) => !/\s/.test(c.word)),
+        phrases: count((c) => c.pos === "phr"),
+        properNouns: count((c) => c.pos === "pn"),
+    };
+};
+
+/**
  * 把解析器的 stats 变成预览页要显示的分组。
  *
  * 只做「结构化」，不做「判断」—— 数字原样透传，面板照着画。
@@ -215,6 +237,7 @@ module.exports = {
     MEMORY_FIELDS,
     mergeCards,
     previewGroups,
+    pendingStats,
     sampleOf,
     isFresh,
     freshCount,
