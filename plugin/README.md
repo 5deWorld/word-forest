@@ -63,7 +63,7 @@ node tools/extract-core.mjs   # 改了原型后重新生成 src/core.js
 
 ## 版本发布
 
-插件已在 [社区集市仓库](https://github.com/siyuan-note/bazaar) 的 `plugins.txt` 中登记（`5deWorld/word-forest`）。发新版：提升 `plugin.json` 的 `version`（semver）→ `node build.mjs` → 在 GitHub 建 Release（tag 用版本号，如 `v1.2.0`）并上传 `package.zip`。集市读 Latest Release，预发布不会被索引；`name` 须与仓库名一致，语言键用 BCP 47（`zh-CN`）。
+插件已在 [社区集市仓库](https://github.com/siyuan-note/bazaar) 的 `plugins.txt` 中登记（`5deWorld/word-forest`）。发新版：提升 `plugin.json` 的 `version`（semver）→ `node build.mjs` → 在 GitHub 建 Release（tag 用版本号，如 `v1.3.0`）并上传 `package.zip`。集市读 Latest Release，预发布不会被索引；`name` 须与仓库名一致，语言键用 BCP 47（`zh-CN`）。
 
 ## 许可证
 
