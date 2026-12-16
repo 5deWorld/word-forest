@@ -2,8 +2,11 @@
  * 双轨成长（纯函数）：闪卡复习攒「浇水次数」，用户手动浇水；词林做题 = 施肥。
  *
  * 规则（用户 2026-12-16 定）：
- *   · 闪卡答对（good / easy）给**对应的树**攒一次浇水次数（waterBank +1，同日同卡只攒一次）；
- *     again / hard 是努力，不攒次数也不惩罚；
+ *   · **每次闪卡评分都给对应的树攒一次浇水次数**（bank +1，同日同卡只攒一次），
+ *     含 again / hard —— 来复习就是努力，不白跑；
+ *   · **评分决定这棵树有多渴**：easy −1 / good 0 / hard +1 / again +2 加到本阶段浇水门槛上，
+ *     掌握越好越省水，掌握差要浇更多次、也就得回闪卡多复习几次才攒得够额度。
+ *     只调门槛、不扣已有进度，重试不是惩罚；升级后清零，按新阶段重新算；
  *   · **浇水是玩家主动动作**：详情页点「浇水」消耗一次 waterBank → water +1，
  *     播洒水壶动画；次数可累积，想一次浇几棵、一棵浇几次都由用户决定；
  *   · 施肥来自词林自带的做题（填空 / 选择），答对才计；
@@ -12,7 +15,7 @@
  *
  * 攒次数按「同日同卡」去重（防连刷闪卡）；消耗次数不去重——攒了几次就能浇几次。
  * 树的形态（stage / leafTier）只由 grow.stage 决定 —— 不再由闪卡的 S 投影驱动。
- * 枯萎只跟「多久没照料」有关：浇水 / 施肥 / 停枯（again/hard）都会刷新 lastCare。
+ * 枯萎只跟「多久没照料」有关：浇水 / 施肥 / 任何一次闪卡评分都会刷新 lastCare。
  *
  * 「今天 / 现在」一律由调用方传进来，保证 Node 里可重复测。
  */
@@ -29,13 +32,22 @@ const STEPS = [
 ];
 /** 各阶段的耐旱宽限天数：树越大越耐旱。 */
 const GRACE_DAYS = [7, 14, 30, 60];
+/** 闪卡评分 → 本阶段额外需水量的调整：掌握越好越省水，越差越渴。 */
+const THIRST_DELTA = {easy: -1, good: 0, hard: 1, again: 2};
+/** 额外需水量上下限：最多省 1 次、最多多浇 4 次，避免连续重试把门槛拉爆。 */
+const THIRST_MIN = -1;
+const THIRST_MAX = 4;
+
+const clampThirst = (n) => Math.max(THIRST_MIN, Math.min(THIRST_MAX, Number(n) | 0));
 
 /** 每张卡的成长字段（与旧 srs / fc 并存，旧数据一个字节不动）。 */
 const newGrow = () => ({
     stage: 0,
     water: 0,
     fert: 0,
-    /** 可浇水次数：闪卡答对攒的余额，用户点「浇水」消耗一次。 */
+    /** 本阶段额外需水量：由闪卡评分累积调整，升级时清零。 */
+    thirst: 0,
+    /** 可浇水次数：每次闪卡评分攒的余额，用户点「浇水」消耗一次。 */
     bank: 0,
     lastBankDay: "",   // 攒次数的同日去重（防连刷闪卡）
     lastWaterDay: "",  // 浇水的同日去重（远期自研 SRS 才用；消耗次数模式不去重）
@@ -58,18 +70,27 @@ const needOf = (grow) => {
     return s < STEPS.length ? STEPS[s] : null;
 };
 
-/** 双轨进度：给详情页 / 状态栏显示「水 x/y · 肥 x/y · 施肥是否已解锁」。 */
+/** 掌握度调整后的实际浇水门槛（解锁 / 升级判定都用它）；成材返回 0。 */
+const waterNeedOf = (grow) => {
+    const need = needOf(grow);
+    return need ? Math.max(1, need.water + clampThirst(growOf(grow).thirst)) : 0;
+};
+
+/** 双轨进度：给详情页 / 状态栏显示「水 x/y · 肥 x/y · 可浇 N 次 · 施肥是否已解锁」。 */
 const progressOf = (grow) => {
     const g = growOf(grow);
     const need = needOf(g);
+    const wNeed = waterNeedOf(g);
     return {
         stage: clampStage(g.stage),
         water: g.water | 0,
         fert: g.fert | 0,
         bank: g.bank | 0,
-        waterNeed: need ? need.water : 0,
+        thirst: clampThirst(g.thirst),
+        baseWaterNeed: need ? need.water : 0,
+        waterNeed: wNeed,
         fertNeed: need ? need.fert : 0,
-        unlocked: !!need && g.water >= need.water,
+        unlocked: !!need && g.water >= wNeed,
         mature: !need,
     };
 };
@@ -101,11 +122,13 @@ const applyToCard = (card, grow, nowMs) => {
 };
 
 /**
- * 闪卡答对 → 给这棵树攒一次浇水次数（当前实现）。
- * 同日同卡只攒一次（防连刷闪卡）；刷新 lastCare（来复习就是照料）。
- * 注意：只攒次数，不改 water、不升阶段、不播动画——浇水动作由用户手动触发。
+ * 一次闪卡评分 → 攒一次浇水次数 + 按掌握度调整这棵树有多渴。
+ * @param {string} rating again / hard / good / easy（其余当 good 处理）
+ *
+ * 同日同卡只攒一次（防连刷），thirst 也随之只调一次；刷新 lastCare（来复习就是照料）。
+ * 只改 bank 与 thirst，不改 water、不扣已有进度、不升阶段、不播动画——浇水由用户手动触发。
  */
-const bankWater = (card, today, nowMs) => {
+const bankWater = (card, rating, today, nowMs) => {
     const g = growOf(card);
     const now = typeof nowMs === "number" ? nowMs : Date.now();
     const next = Object.assign({}, g, {lastCare: new Date(now).toISOString()});
@@ -118,9 +141,13 @@ const bankWater = (card, today, nowMs) => {
     } else {
         next.bank = (g.bank | 0) + 1;
         next.lastBankDay = today;
+        next.thirst = clampThirst(clampThirst(g.thirst) + (THIRST_DELTA[rating] || 0));
         counted = true;
     }
-    return {card: applyToCard(card, next, now), grow: next, counted, reason, leveled: false};
+    return {
+        card: applyToCard(card, next, now), grow: next, counted, reason, leveled: false,
+        thirst: clampThirst(next.thirst), waterNeed: waterNeedOf(next),
+    };
 };
 
 /**
@@ -143,7 +170,7 @@ const useWater = (card, nowMs) => {
 
 /**
  * 记一次「照料」：刷新 lastCare（停枯），必要时升阶段。
- * 浇水 / 施肥都要走这里；again / hard 只走 touch（停枯不计数）。
+ * 浇水 / 施肥都要走这里；做题答错只走 touch（停枯不计数）。
  */
 const settle = (card, mutate, today, nowMs) => {
     const g = growOf(card);
@@ -156,13 +183,16 @@ const settle = (card, mutate, today, nowMs) => {
     if (!need) {
         reason = "mature";
     } else {
-        const r = mutate(next, need, today);
+        /* 施肥解锁、升级判定都用掌握度调整后的有效门槛。 */
+        const eff = {water: waterNeedOf(g), fert: need.fert};
+        const r = mutate(next, eff, today);
         counted = !!r.counted;
         reason = r.reason || (counted ? "ok" : "today");
-        if (counted && next.water >= need.water && next.fert >= need.fert) {
+        if (counted && next.water >= eff.water && next.fert >= eff.fert) {
             next.stage = clampStage(next.stage + 1);
             next.water = 0;
             next.fert = 0;
+            next.thirst = 0;   // 新阶段按之后的掌握度重新算，不把上一阶的「渴」带过去
             /* 日期不重置：升阶后同一天仍不能再浇 / 再施，防止一天冲多级。 */
             leveled = true;
             reason = "leveled";
@@ -201,7 +231,7 @@ const applyFert = (card, today, nowMs) => settle(card, (g, need, day) => {
     return {counted: true, reason: "ok"};
 }, today, nowMs);
 
-/** 只停枯不计数：again / hard 走这条 —— 来复习了就是照料，重试不是惩罚。 */
+/** 只停枯不计数：做题答错走这条 —— 来练习了就是照料，答错不是惩罚。 */
 const touch = (card, nowMs) => {
     const g = growOf(card);
     const now = typeof nowMs === "number" ? nowMs : Date.now();
@@ -211,7 +241,8 @@ const touch = (card, nowMs) => {
 
 module.exports = {
     DAY_MS, STAGES, LEAF_TIERS, STEPS, GRACE_DAYS,
+    THIRST_DELTA, THIRST_MIN, THIRST_MAX, clampThirst,
     newGrow, growOf, clampStage, stageName, leafTierOf, isMature,
-    needOf, progressOf, overdueOf, applyToCard,
+    needOf, waterNeedOf, progressOf, overdueOf, applyToCard,
     bankWater, useWater, applyWater, applyFert, touch,
 };

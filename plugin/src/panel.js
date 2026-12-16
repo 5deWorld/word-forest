@@ -563,9 +563,13 @@ const createPanel = (ctx) => {
         const rec = srs.srsOf(card);
         const fc = card.fc || {};
         const grow = growth.progressOf(card.grow);
+        /* 掌握度会改本阶段门槛：easy/good 省水，hard/again 更渴、要多复习几次才攒得够。 */
+        const thirstTag = grow.mature ? "" : (grow.thirst > 0
+            ? " · 掌握偏弱，多浇 " + grow.thirst + " 次"
+            : (grow.thirst < 0 ? " · 掌握得好，少浇 1 次" : ""));
         const waterLine = grow.mature
             ? "已成材，无需再浇"
-            : ("浇水 " + grow.water + " / " + grow.waterNeed
+            : ("浇水 " + grow.water + " / " + grow.waterNeed + thirstTag
                 + (grow.bank > 0 ? " · 可浇 " + grow.bank + " 次" : " · 暂无可浇水次数"));
         const fertLine = grow.mature
             ? "已成材，无需再施"
@@ -642,8 +646,9 @@ const createPanel = (ctx) => {
 
         const own = cards().source === "garden";
         if (fcOn()) {
-            /* 浇水 = 玩家手动动作：消耗一次 waterBank → 播洒水壶动画 → water +1。
-               次数来自闪卡答对攒的余额，同日同卡只攒一次。 */
+            /* 浇水 = 玩家手动动作：消耗一次 bank → 播洒水壶动画 → water +1。
+               次数来自每一次闪卡评分（含 again/hard），同日同卡只攒一次；
+               评分同时调整本阶段门槛：掌握越好越省水，越差越渴。 */
             const canWater = own && !grow.mature && grow.bank > 0 && !!flashcard;
             const water = h("button", "wf-btn wf-btn--primary",
                 grow.mature ? "已成材" : (grow.bank > 0 ? "浇水（可用 " + grow.bank + " 次）" : "浇水（暂无次数）"));
@@ -654,8 +659,8 @@ const createPanel = (ctx) => {
                 : (grow.mature
                     ? "这棵树已经成材，不用再浇"
                     : (grow.bank > 0
-                        ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡答对后获得"
-                        : "没有可浇水次数 —— 先去思源闪卡复习，答对会给这棵树攒次数"));
+                        ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡每次复习后获得"
+                        : "没有可浇水次数 —— 先去思源闪卡复习，复习一次就攒一次"));
             water.addEventListener("click", () => {
                 /* sync 默认会先重绘（onProjection）再播动画（flashFx），顺序已保证。 */
                 const r = flashcard && flashcard.useWater(card.id);
@@ -669,12 +674,12 @@ const createPanel = (ctx) => {
             });
             actions.appendChild(water);
 
-            /* 去闪卡复习：攒浇水次数的入口（答对 good/easy 给这棵树 +1 次）。 */
+            /* 去闪卡复习：攒浇水次数的入口（任何评分都 +1 次，同日只攒一次）。 */
             const go = h("button", "wf-btn", "去闪卡复习攒次数");
             go.type = "button";
             go.disabled = !own;
             go.title = own
-                ? "打开思源闪卡复习；答对一次给这棵树攒一次浇水次数（同日只攒一次）"
+                ? "打开思源闪卡复习；每复习一次攒一次浇水次数（同日只攒一次）。简单/良好让树更省水，困难/重试让它更渴、需要更多复习"
                 : "示例词表没有对应闪卡 —— 先种下自己的词";
             go.addEventListener("click", () => {
                 const bar = (typeof document !== "undefined" && document.getElementById)

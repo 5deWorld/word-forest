@@ -2,16 +2,17 @@
  * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。
  *
  * 双轨成长（用户 2026-12-16 定，接入闪卡是必选项）：
- *   · 闪卡答对（good / easy）→ growth.bankWater 攒一次浇水次数（不播动画、不直接长树）；
+ *   · **任何一次闪卡评分** → growth.bankWater 攒一次浇水次数（不播动画、不直接长树），
+ *     并按掌握度调整本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2；
+ *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够额度（不扣已有进度，重试不是惩罚）；
  *   · 浇水 = 用户在详情页点「浇水」→ useWater 消耗一次次数 → 播洒水壶动画、树 water +1；
- *   · 施肥 = 词林自己做题答对 → growth.applyFert；
- *   · again / hard 是努力，不攒次数、不惩罚，只停枯（growth.touch）；
+ *   · 施肥 = 词林自己做题答对 → growth.applyFert（浇水满有效门槛才解锁）；
  *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。
  *
  * 三件事：
  *   1. 自动制卡：确认种下 / 加载时把未绑定的词卡批量做成闪卡；
  *   2. 冷对账：全量拉快照刷新 fc 展示数据、按 grow 重算枯萎；
- *   3. 热联动：订阅 click-flashcard-action，浇水 / 停枯、记账本、播动画。
+ *   3. 热联动：订阅 click-flashcard-action，攒浇水次数 / 调门槛；浇水与施肥由面板动作触发播动画。
  *
  * 依赖全部从外部注入，Node 里可以用假 api / 假 store 直接测。
  */
@@ -187,7 +188,8 @@ const createSync = (ctx) => {
 
     /**
      * click-flashcard-action 事件处理器。
-     * 闪卡答对 = 给这棵树攒一次浇水次数（不播动画）；again/hard 只停枯。
+     * 任何一次评分（again/hard/good/easy）都攒一次浇水次数，同时按掌握度调本阶段门槛；
+     * 翻面 / 跳过（ratingOf 返回 null）不碰这棵树。
      * 真正的浇水由 useWater() 在用户点按钮时执行。快照只刷新 fc 展示数据。
      */
     const handleEvent = (detail) => {
@@ -196,7 +198,7 @@ const createSync = (ctx) => {
         }
         const rating = ratingOf(detail.type);
         const id = detail.card && detail.card.blockID;
-        if (!id || !store.data.cards[id]) {
+        if (!rating || !id || !store.data.cards[id]) {
             return Promise.resolve(null);
         }
         const now = Date.now();
@@ -204,28 +206,19 @@ const createSync = (ctx) => {
             if (!fresh) {
                 return null;
             }
-            let outcome;
-            if (rating === "good" || rating === "easy") {
-                /* 攒一次浇水次数，同日同卡去重；不记账本（浇水时才记）、不播动画。 */
-                outcome = bankWater(fresh, day(), now);
-            } else if (rating === "again" || rating === "hard") {
-                /* 努力不惩罚：只停枯，不攒次数、不播动画。 */
-                outcome = touch(fresh, now);
-            } else {
-                /* 翻面 / 跳过：不碰这棵树。 */
-                outcome = null;
-            }
-            if (outcome) {
-                store.data.cards[id] = outcome.card;
-            }
-            /* 只重绘（更新次数显示）；攒次数不播动画，浇水动作才是动画触发点。 */
+            /* 攒次数 + 调门槛，同日同卡去重；不记账本（浇水时才记）、不播动画。 */
+            const outcome = bankWater(fresh, rating, day(), now);
+            store.data.cards[id] = outcome.card;
+            /* 只重绘（更新次数 / 门槛显示）；攒次数不播动画，浇水动作才是动画触发点。 */
             callPanel("onProjection");
             return store.save().then(() => ({
                 action: null,
                 rating,
-                banked: !!(outcome && outcome.counted),
-                reason: outcome ? outcome.reason : null,
-                card: outcome ? outcome.card : fresh,
+                banked: outcome.counted,
+                thirst: outcome.thirst,
+                waterNeed: outcome.waterNeed,
+                reason: outcome.reason,
+                card: outcome.card,
             }));
         }).catch((e) => {
             showMessage("闪卡联动失败：" + e.message, 6000, "error");

@@ -1133,6 +1133,36 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     assert(fertBtn.disabled === true, "浇水未解锁时施肥按钮应禁用");
 });
 
+await check("掌握度门槛：详情显示调整后的门槛与「更渴」提示", async () => {
+    resetGarden();
+    const plugin = makePlugin();
+    const store = createStore(plugin);
+    await store.load();
+    store.data.garden = Object.assign({}, GARDEN);
+    const flashcard = {
+        isOn: () => true,
+        ensureBound: async () => ({added: 0}),
+        recordQuiz: () => ({counted: false, action: "fert", reason: "need-water", leveled: false}),
+        useWater: () => ({action: "water", counted: true, leveled: false}),
+    };
+    const panel = createPanel({store, app: {}, flashcard, today: T0});
+    const host = makeEl("div");
+    panel.mount(host);
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    /* 相当于一次 again：thirst +2，发芽门槛 3 → 5 */
+    store.data.cards[Object.keys(store.data.cards)[0]].grow.thirst = 2;
+    const hot = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
+    hot.click();
+    await tick();
+    const info = textOf(byClass(host, "wf-info")[0]);
+    assert(info.includes("浇水 0 / 5"), "应显示掌握度调整后的门槛 5");
+    assert(info.includes("掌握偏弱，多浇 2 次"), "应说明为什么需要多浇");
+    assert(info.includes("浇水满 5 次后解锁施肥"), "施肥解锁提示也用有效门槛");
+});
+
 /* ------------------------------------------------------------------ */
 
 console.log("面板种下与浇水流程：" + pass + " 项通过，" + fails.length + " 项失败");
