@@ -18,6 +18,7 @@ const files = [
     "plant.test.mjs",
     "watch.test.mjs",
     "srs.test.mjs",
+    "growth.test.mjs",
     "flashcard.test.mjs",
     "sync.test.mjs",
     "panel.test.mjs",

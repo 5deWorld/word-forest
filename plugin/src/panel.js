@@ -17,6 +17,7 @@ const {sampleCards, cardToParams} = require("./cards.js");
 const {listDocs, scanGarden} = require("./parser.js");
 const {mergeCards, previewGroups, pendingStats, sampleOf, freshCount} = require("./plant.js");
 const srs = require("./srs.js");
+const growth = require("./growth.js");
 const api = require("./api.js");
 const {Dialog, showMessage, openTab} = require("siyuan");
 
@@ -173,8 +174,9 @@ const createPanel = (ctx) => {
                 g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
                     : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
         }
+        /* 接入闪卡是必选项：浇水走闪卡、施肥走词林做题，状态栏说清双轨口径。 */
         statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",
-            fcOn() ? "闪卡主导" : "词林自复习"));
+            fcOn() ? "闪卡浇水 · 做题施肥" : "闪卡待接入"));
         /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：
            点这一下才切到预览页，再点「确认种下」才写盘。 */
         if (newHint && pending && !scanning) {
@@ -202,14 +204,12 @@ const createPanel = (ctx) => {
             const usable = !!g && source === "garden";
             syncBtn.hidden = !usable;
             syncBtn.disabled = !usable || syncBusy;
-            syncBtn.textContent = syncBusy ? "同步中…" : (fcOn() ? "补充制卡" : "接入闪卡");
-            syncBtn.title = fcOn()
-                ? "把新种下的词卡补进卡包，并按闪卡存档校正树状态"
-                : "建「词林」卡包，把园里词卡批量做成思源闪卡";
+            syncBtn.textContent = syncBusy ? "同步中…" : "同步闪卡";
+            syncBtn.title = "把新种下的词卡补进卡包（种下时会自动制卡，这里只作兜底）";
         }
     };
 
-    /** 接入闪卡 / 补充制卡：只写闪卡卡包与插件数据，不碰用户笔记。 */
+    /** 同步闪卡（兜底）：种下时已自动制卡，这里只给失败重试 / 手动补制用。 */
     const syncFlashcards = async () => {
         if (!flashcard || syncBusy) {
             return;
@@ -217,16 +217,15 @@ const createPanel = (ctx) => {
         syncBusy = true;
         renderStatus();
         try {
-            const r = await flashcard.bind();
-            /* 切换模式后旧的自出题复习视图不再适用，退回林分 */
+            const r = await flashcard.ensureBound();
             mode = "stand";
             review = null;
             detailCard = null;
             if (r && r.added) {
-                showMessage("已把 " + r.added + " 张词卡做成思源闪卡，树状态已按闪卡校正", 5000);
+                showMessage("已补制 " + r.added + " 张词卡的闪卡", 5000);
             }
         } catch (e) {
-            showMessage("接入闪卡失败：" + e.message, 6000, "error");
+            showMessage("同步闪卡失败：" + e.message, 6000, "error");
         }
         syncBusy = false;
         renderStatus();
@@ -563,31 +562,40 @@ const createPanel = (ctx) => {
         infoEl.hidden = false;
         const rec = srs.srsOf(card);
         const fc = card.fc || {};
+        const grow = growth.progressOf(card.grow);
+        const waterLine = grow.mature
+            ? "已成材，无需再浇"
+            : ("浇水 " + grow.water + " / " + grow.waterNeed + "（闪卡答对一次浇一次）");
+        const fertLine = grow.mature
+            ? "已成材，无需再施"
+            : (grow.unlocked
+                ? "施肥 " + grow.fert + " / " + grow.fertNeed + "（做题答对一次施一次）"
+                : "浇水满 " + grow.waterNeed + " 次后解锁施肥");
         const reviewRow = fcOn()
-            ? ["复习", fc.reps
-                ? ("闪卡复习 " + fc.reps + " 次 · 重试 " + fc.lapses + " 次")
+            ? ["闪卡", fc.reps
+                ? ("复习 " + fc.reps + " 次 · 重试 " + fc.lapses + " 次")
                 : "还没复习过"]
             : ["复习", rec.reps + rec.lapses > 0
                 ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")
                 : "还没复习过"];
-        const waterRow = fcOn()
-            ? ["浇水", fc.lastReview
-                ? "由思源闪卡排期决定，复习后自动更新"
-                : "还没复习过，随时可以去闪卡复习"]
-            : ["浇水", waterStateText(card)];
         const rows = [
             ["词形", card.word],
             ["词性", card.pos],
             ["阶段", card.stage],
             ["叶量", card.leafTier],
+            ["浇水", waterLine],
+            ["施肥", fertLine],
             ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],
             ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],
             ["词根", card.root || "—"],
             ["语源", card.etym || "—"],
             ["词缀", card.affix || "—"],
             reviewRow,
-            waterRow,
         ];
+        if (!fcOn()) {
+            /* legacy 仍要告诉用户「今天能不能浇」，那套调度提示原样保留。 */
+            rows.push(["复习状态", waterStateText(card)]);
+        }
         rows.forEach(([k, v]) => {
             const r = h("div", "wf-row");
             r.appendChild(h("span", "wf-row-k", k));
@@ -633,11 +641,13 @@ const createPanel = (ctx) => {
 
         const own = cards().source === "garden";
         if (fcOn()) {
-            /* 闪卡主导：出题 / 评分 / 排期全交给思源闪卡，词林只接结果。 */
-            const go = h("button", "wf-btn wf-btn--primary", "去闪卡复习");
+            /* 浇水 = 思源闪卡答对（good/easy），again/hard 是努力不惩罚、只停枯。 */
+            const go = h("button", "wf-btn wf-btn--primary", "去闪卡复习（浇水）");
             go.type = "button";
             go.disabled = !own;
-            go.title = own ? "打开思源闪卡复习；复习后这棵树会自动更新" : "示例词表没有对应闪卡 —— 先种下自己的词";
+            go.title = own
+                ? "打开思源闪卡复习；答对一次给这棵树浇一次水"
+                : "示例词表没有对应闪卡 —— 先种下自己的词";
             go.addEventListener("click", () => {
                 const bar = (typeof document !== "undefined" && document.getElementById)
                     ? document.getElementById("barRiffCard") : null;
@@ -648,6 +658,26 @@ const createPanel = (ctx) => {
                 }
             });
             actions.appendChild(go);
+
+            /* 施肥 = 词林自己出题（填空 / 选择），答对一次施一次肥；浇水未满则先提示浇水。 */
+            const fert = h("button", "wf-btn", grow.mature ? "已施肥满" : "做题施肥");
+            fert.type = "button";
+            fert.disabled = !own || grow.mature || !grow.unlocked;
+            fert.title = !own
+                ? "示例词表不能施肥 —— 先种下自己的词"
+                : (grow.mature
+                    ? "这棵树已经成材"
+                    : (grow.unlocked
+                        ? "用词林的填空题复习，答对一次给这棵树施一次肥"
+                        : "先用闪卡浇满 " + grow.waterNeed + " 次水，才解锁施肥"));
+            fert.addEventListener("click", () => {
+                if (!grow.unlocked) {
+                    showMessage("先去闪卡把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");
+                    return;
+                }
+                startReview(card, "fert");
+            });
+            actions.appendChild(fert);
         } else {
             /* 浇水 = 复习（legacy）。示例词表不是用户的词，不让浇。 */
             const st = srs.dueState(card, today());
@@ -702,7 +732,7 @@ const createPanel = (ctx) => {
         render();
     };
 
-    /** 提交答案：结算 → 写回插件状态 → 落盘。调度规则全在 srs.applyReview() 里。 */
+    /** 提交答案：闪卡模式下施肥走 growth（做题答对才计数）；legacy 才用 srs.applyReview()。 */
     const submitReview = async (rating) => {
         if (!review || review.result) {
             return;
@@ -714,6 +744,31 @@ const createPanel = (ctx) => {
             render();
             return;
         }
+        const right = rating >= srs.RATE.HAZY;
+        if (fcOn() && flashcard) {
+            /* 双轨：词林做题 = 施肥。答题结果与成长回执都从 recordQuiz 拿。 */
+            const r = flashcard.recordQuiz(card.id, right, {quiet: true}) || {};
+            review.result = {
+                effective: !!r.counted,
+                counted: !!r.counted,
+                card: r.card,
+                reason: r.reason || (right ? "ok" : "wrong"),
+                effects: {
+                    rating,
+                    grow: true,
+                    leveled: !!r.leveled,
+                    waterNeed: growth.progressOf(r.card && r.card.grow).waterNeed,
+                    fertNeed: growth.progressOf(r.card && r.card.grow).fertNeed,
+                },
+            };
+            review.picked = rating;
+            render();
+            if (mode === "review" && right) {
+                playFx("fert", null, {grow: true});
+            }
+            return;
+        }
+        /* legacy：保留原来的自出题复习，srs 那一套照旧。 */
         const out = srs.applyReview(card, rating, today());
         if (out.effective) {
             store.data.cards[card.id] = out.card;
@@ -752,7 +807,9 @@ const createPanel = (ctx) => {
         const isFert = review.kind === "fert";
         const box = h("div", "wf-quiz");
         box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));
-        box.appendChild(h("div", "wf-quiz-note", "答对才让树变化。"));
+        box.appendChild(h("div", "wf-quiz-note", fcOn()
+            ? "做题答对施一次肥，攒够浇水 + 施肥才长到下一阶段；答错不惩罚。"
+            : "答对才让树变化。"));
 
         if (review.result) {
             const out = review.result;
@@ -893,8 +950,20 @@ const createPanel = (ctx) => {
         infoEl.appendChild(box);
     };
 
-    /** 结算结果的人话。不暴露天数（§6.1），只说阶段 / 叶量怎么变。 */
+    /** 结算结果的人话。闪卡模式讲双轨进度，legacy 讲阶段 / 叶量。 */
     const resultText = (out, isFert) => {
+        if (fcOn()) {
+            const e = out.effects || {};
+            if (e.leveled) {
+                return "浇水与施肥都攒够了 —— 这棵树长成了「" + (out.card ? out.card.stage : "下一阶段") + "」！";
+            }
+            if (!out.counted) {
+                return e.reason === "need-water"
+                    ? "先去闪卡把这棵树的水浇满，才能施肥 —— 这次先记下这份努力。"
+                    : "今天这一项已经做过了，明天再来 —— 树今天不会变。";
+            }
+            return "答对了 —— 施肥 +1，攒够就会长到下一阶段。";
+        }
         if (!out.effective) {
             return out.reason === "today"
                 ? (isFert ? "今天已经施过肥了" : "今天已经浇过这棵树了")
@@ -1015,6 +1084,13 @@ const createPanel = (ctx) => {
         render();
         showMessage("新种下 " + merged.added.length + " 棵（园内共 " + n + " 棵"
             + " · 形态有变 " + merged.updated.length + " · 园里已删（树保留）" + merged.removed.length + "）", 5000, "info");
+
+        /* 接入闪卡是必选项：种下后立刻把新词卡做成思源闪卡，不等用户点按钮。 */
+        if (flashcard && merged.added.length) {
+            flashcard.ensureBound().catch((e) => {
+                showMessage("自动制卡失败：" + e.message + "（可点「同步闪卡」重试）", 6000, "error");
+            });
+        }
     };
 
     const cancelPreview = () => {

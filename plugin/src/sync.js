@@ -1,17 +1,23 @@
 /**
- * 闪卡联动桥接层：把「思源闪卡」和「词林面板 / 插件状态」接起来。
+ * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。
  *
- * 只做三件事（对应《词林-闪卡成长方案》§6）：
- *   1. 批量制卡：建专属卡包，把园里词卡文档批量做成闪卡；
- *   2. 冷对账：打开面板 / 布局就绪时全量拉快照校正树状态；
- *   3. 热联动：订阅 click-flashcard-action，回查快照后投影、记账本、播动画。
+ * 双轨成长（用户 2026-12-16 定，接入闪卡是必选项）：
+ *   · 浇水 = 闪卡答对（good / easy）→ growth.applyWater；
+ *   · 施肥 = 词林自己做题答对 → growth.applyFert；
+ *   · again / hard 是努力，不计数、不惩罚，只停枯（growth.touch）；
+ *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。
  *
- * 这里需要网络与插件状态，所以不是纯函数；纯计算都在 flashcard.js 里。
- * 依赖全部从外部注入，Node 里可以直接用假 api / 假 store 测。
+ * 三件事：
+ *   1. 自动制卡：确认种下 / 加载时把未绑定的词卡批量做成闪卡；
+ *   2. 冷对账：全量拉快照刷新 fc 展示数据、按 grow 重算枯萎；
+ *   3. 热联动：订阅 click-flashcard-action，浇水 / 停枯、记账本、播动画。
+ *
+ * 依赖全部从外部注入，Node 里可以用假 api / 假 store 直接测。
  */
 const {
-    newFc, snapshotMap, project, applyToCard, ratingOf, actionOf,
+    newFc, snapshotMap, project, ratingOf,
 } = require("./flashcard.js");
+const {growOf, applyToCard, applyWater, applyFert, touch} = require("./growth.js");
 
 /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */
 const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
@@ -49,13 +55,19 @@ const createSync = (ctx) => {
 
     /** 园里能制卡的词卡 ID（只认真实文档 ID，不认示例词）。 */
     const cardIds = () => Object.keys(store.data.cards || {}).filter((id) => DOC_ID_RE.test(id));
+    /** 还没制卡的词卡 ID。 */
+    const unboundIds = () => {
+        const bound = Array.isArray(cfg().boundIds) ? cfg().boundIds : [];
+        return cardIds().filter((id) => !bound.includes(id));
+    };
 
     /**
-     * 拉快照并投影到 store，不落盘。
-     * 没有快照（含 riffCardID 为空）= 这张卡没制卡 / 卡被删了 → 退回发芽。
+     * 拉快照刷新每张卡的 fc 展示数据（reps / lapses / due / lastReview / s）。
+     * **不再由 fc 驱动阶段** —— 阶段只看 grow；这里顺带按 grow 重算枯萎。
+     * 没有快照（含 riffCardID 为空）= 没制卡 / 卡被删了，fc 清空但不回退成长。
      */
-    const syncIds = async (ids) => {
-        const now = Date.now();
+    const syncIds = async (ids, now) => {
+        const t = typeof now === "number" ? now : Date.now();
         const result = {applied: 0, missing: [], snapshots: {}};
         for (let i = 0; i < ids.length; i += CHUNK) {
             const part = ids.slice(i, i + CHUNK);
@@ -67,8 +79,10 @@ const createSync = (ctx) => {
                     return;
                 }
                 const snap = snaps[id] || null;
-                const fc = project(snap, card.fc, now);
-                store.data.cards[id] = applyToCard(card, fc, now);
+                const fc = project(snap, card.fc, t);
+                /* 只换 fc，再按 grow 重算 stage / leafTier / overdue。 */
+                const next = applyToCard(Object.assign({}, card, {fc}), card.grow, t);
+                store.data.cards[id] = next;
                 result.applied++;
                 if (!snap) {
                     result.missing.push(id);
@@ -81,7 +95,7 @@ const createSync = (ctx) => {
         return result;
     };
 
-    /** 全量冷对账：事件会漏（面板关着、外部复习、逾期随时间发生），必须能兜底。 */
+    /** 全量冷对账：事件会漏（面板关着、外部复习、枯萎随时间发生），必须能兜底。 */
     const syncAll = async () => {
         if (!isOn()) {
             return {skipped: true};
@@ -93,43 +107,43 @@ const createSync = (ctx) => {
         return result;
     };
 
-    /** 只同步一张卡。返回投影前后的 fc，供评分判定动作；不落盘，由调用方决定何时 save。 */
-    const syncOne = async (id) => {
+    /** 只刷一张卡的 fc 展示数据，返回卡本身；不落盘，由调用方决定。 */
+    const syncOne = async (id, now) => {
         const card = store.data.cards[id];
         if (!card) {
             return null;
         }
-        const before = Object.assign(newFc(), card.fc || {});
-        const now = Date.now();
+        const t = typeof now === "number" ? now : Date.now();
         const snaps = snapshotMap(await api.getRiffCardsByBlockIDs([id]));
-        const fc = project(snaps[id] || null, card.fc, now);
-        store.data.cards[id] = applyToCard(card, fc, now);
-        return {before, after: fc, card: store.data.cards[id], snap: snaps[id] || null};
+        const fc = project(snaps[id] || null, card.fc, t);
+        return applyToCard(Object.assign({}, card, {fc}), card.grow, t);
     };
 
-    /** 账本按「词卡 + 当天」去重，防连刷；动画照播不受影响（由事件处理层负责）。 */
+    /** 账本按「类型 + 词卡 + 当天」去重，防连刷；动画照播不受影响。 */
     const addLedger = (action, id) => {
         const led = store.data.ledger;
         const key = action === "fert" ? "fert" : "water";
         const d = day();
-        if (led.lastLedgerDay[id] === d) {
+        const dedupKey = id + "|" + key;
+        if (led.lastLedgerDay[dedupKey] === d) {
             return false;
         }
         led[key] = (led[key] | 0) + 1;
-        led.lastLedgerDay[id] = d;
+        led.lastLedgerDay[dedupKey] = d;
         return true;
     };
 
     /**
-     * 批量制卡 / 补充制卡。
-     * legacy 模式：新建卡包并把全部词卡制卡，然后切到 flashcard。
-     * flashcard 模式：只补 boundIds 之外的新卡（重扫后新种下的词）。
+     * 批量制卡 / 补充制卡。把 unboundIds 的词卡做成闪卡，只写卡包与插件数据。
+     * @param {{notify?: boolean}} opts 静默补制时不弹提示（加载流程用）。
      */
-    const bind = async () => {
-        const bound = Array.isArray(cfg().boundIds) ? cfg().boundIds : [];
-        const ids = cardIds().filter((id) => !bound.includes(id));
+    const bind = async (opts) => {
+        const notify = !opts || opts.notify !== false;
+        const ids = unboundIds();
         if (!ids.length) {
-            showMessage("园里的词卡都已制卡，没有需要新增的", 4000, "info");
+            if (notify) {
+                showMessage("园里的词卡都已制卡，没有需要新增的", 4000, "info");
+            }
             return {added: 0};
         }
 
@@ -149,18 +163,30 @@ const createSync = (ctx) => {
         }
 
         await api.addRiffCards(deckID, ids);
+        const bound = Array.isArray(cfg().boundIds) ? cfg().boundIds : [];
         cfg().deckID = deckID;
         cfg().boundIds = bound.concat(ids);
         cfg().mode = "flashcard";
         const result = await syncIds(ids);
         await store.save();
         callPanel("onProjection");
+        if (notify && ids.length) {
+            showMessage("已把 " + ids.length + " 张词卡做成思源闪卡", 4000, "info");
+        }
         return Object.assign({added: ids.length, deckID}, result);
+    };
+
+    /** 确认种下 / 加载后自动把新卡补制为闪卡（接入是必选项，不是用户按钮）。 */
+    const ensureBound = async (opts) => {
+        if (!unboundIds().length) {
+            return {added: 0, skipped: true};
+        }
+        return bind(opts);
     };
 
     /**
      * click-flashcard-action 事件处理器。
-     * 事件里的 reps 是复习前旧值、nextDues 是人话文本，一律不用来算状态 —— 只信回查的快照。
+     * 只用评分决定浇水 / 停枯，阶段交给 growth；快照只刷新 fc 展示数据。
      */
     const handleEvent = (detail) => {
         if (!isOn() || !detail) {
@@ -168,29 +194,93 @@ const createSync = (ctx) => {
         }
         const rating = ratingOf(detail.type);
         const id = detail.card && detail.card.blockID;
-        if (!rating || !id || !store.data.cards[id]) {
+        if (!id || !store.data.cards[id]) {
             return Promise.resolve(null);
         }
-        return syncOne(id).then((r) => {
-            if (!r) {
+        const now = Date.now();
+        return syncOne(id, now).then((fresh) => {
+            if (!fresh) {
                 return null;
             }
-            const action = actionOf(rating, r.before, r.after);
-            if (action) {
-                addLedger(action, id);
+            let action = null;
+            let outcome;
+            if (rating === "good" || rating === "easy") {
+                outcome = applyWater(fresh, day(), now);
+                action = "water";
+                if (outcome.counted) {
+                    addLedger("water", id);
+                }
+            } else if (rating === "again" || rating === "hard") {
+                /* 努力不惩罚：只停枯，不浇水、不播动画。 */
+                outcome = touch(fresh, now);
+            } else {
+                /* 翻面 / 跳过：不碰这棵树。 */
+                outcome = null;
             }
-            /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。
-               again 的 action 为 null：不播掉叶，只让投影刷新 lastReview 停枯。 */
+            if (outcome) {
+                store.data.cards[id] = outcome.card;
+            }
+            /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。 */
             callPanel("onProjection");
-            callPanel("flashFx", action);
-            return store.save().then(() => ({action, card: r.card}));
+            if (action) {
+                callPanel("flashFx", action);
+            }
+            return store.save().then(() => ({
+                action,
+                rating,
+                leveled: !!(outcome && outcome.leveled),
+                reason: outcome ? outcome.reason : null,
+                card: outcome ? outcome.card : fresh,
+            }));
         }).catch((e) => {
             showMessage("闪卡联动失败：" + e.message, 6000, "error");
             return null;
         });
     };
 
-    return {isOn, bind, syncAll, syncOne, handleEvent, addLedger, cardIds};
+    /**
+     * 词林做题答题回传（施肥路径）。
+     * @param {string} id 词卡 ID
+     * @param {boolean} correct 是否答对
+     * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。
+     */
+    const recordQuiz = (id, correct, opts) => {
+        if (!isOn()) {
+            return null;
+        }
+        const card = store.data.cards[id];
+        if (!card) {
+            return null;
+        }
+        const now = Date.now();
+        const outcome = correct
+            ? applyFert(card, day(), now)
+            : touch(card, now);   /* 答错不惩罚，只算来照看过 */
+        store.data.cards[id] = outcome.card;
+        let action = null;
+        if (correct) {
+            action = "fert";
+            if (outcome.counted) {
+                addLedger("fert", id);
+            }
+        }
+        if (!opts || !opts.quiet) {
+            callPanel("onProjection");
+            if (action) {
+                callPanel("flashFx", action);
+            }
+        }
+        store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
+        return {
+            action,
+            counted: outcome.counted,
+            leveled: outcome.leveled,
+            reason: outcome.reason,
+            card: outcome.card,
+        };
+    };
+
+    return {isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent, recordQuiz, addLedger, cardIds};
 };
 
 module.exports = {createSync, DOC_ID_RE};

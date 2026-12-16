@@ -1069,6 +1069,66 @@ await check("回归：面板尺寸不变时，详情往返复用同一园区尺�
     assert(+svgOf().attrs.height === h1, "详情往返后画布高度应不变（" + h1 + " → " + svgOf().attrs.height + "）");
 });
 
+await check("接入必选：确认种下后自动制卡（不等用户点按钮）", async () => {
+    resetGarden();
+    messages.length = 0;
+    const plugin = makePlugin();
+    const store = createStore(plugin);
+    await store.load();
+    store.data.garden = Object.assign({}, GARDEN);
+    let boundCalls = 0;
+    const flashcard = {
+        isOn: () => true,
+        ensureBound: async () => {
+            boundCalls++;
+            return {added: 4};
+        },
+    };
+    const panel = createPanel({store, app: {}, flashcard, today: T0});
+    const host = makeEl("div");
+    panel.mount(host);
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    eq(boundCalls, 1, "确认种下后应自动制卡一次");
+    /* 状态栏说清双轨口径 */
+    assert(textOf(host).includes("闪卡浇水"), "状态栏应显示双轨口径");
+});
+
+await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", async () => {
+    resetGarden();
+    messages.length = 0;
+    const plugin = makePlugin();
+    const store = createStore(plugin);
+    await store.load();
+    store.data.garden = Object.assign({}, GARDEN);
+    let quizStarted = 0;
+    const flashcard = {
+        isOn: () => true,
+        ensureBound: async () => ({added: 0}),
+        recordQuiz: (id, right) => ({counted: right, action: right ? "fert" : null, reason: "ok", leveled: false, card: store.data.cards[id]}),
+    };
+    const panel = createPanel({store, app: {}, flashcard, today: T0});
+    const host = makeEl("div");
+    panel.mount(host);
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    const hot = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
+    assert(hot, "林分里应有 analyze");
+    hot.click();
+    await tick();
+    const info = textOf(byClass(host, "wf-info")[0]);
+    assert(info.includes("浇水 0 / 3"), "详情应显示浇水进度");
+    assert(info.includes("解锁施肥"), "浇水未满应提示先解锁施肥");
+    assert(buttonByText(host, "去闪卡复习"), "应有去闪卡浇水入口");
+    const fertBtn = buttonByText(host, "做题施肥");
+    assert(fertBtn, "应有做题施肥入口");
+    assert(fertBtn.disabled === true, "浇水未解锁时施肥按钮应禁用");
+});
+
 /* ------------------------------------------------------------------ */
 
 console.log("面板种下与浇水流程：" + pass + " 项通过，" + fails.length + " 项失败");

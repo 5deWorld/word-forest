@@ -101,6 +101,12 @@ module.exports = class WordForest extends Plugin {
             console.error("[word-forest] 载入插件数据失败：", e);
         }
         if (this.sync && this.sync.isOn()) {
+            /* 接入闪卡是必选项：先把加载时还没制卡的新词补制，再全量对账。 */
+            try {
+                await this.sync.ensureBound({notify: false});
+            } catch (e) {
+                console.error("[word-forest] 自动制卡失败：", e);
+            }
             try {
                 await this.sync.syncAll();
             } catch (e) {

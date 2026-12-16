@@ -13,10 +13,11 @@
 const STORAGE_NAME = "word-forest";
 
 /** 当前数据结构的版本号。改字段含义时 +1，并在 migrate() 里补迁移。 */
-const DATA_VERSION = 3;
+const DATA_VERSION = 4;
 
 const {newSrs} = require("./srs.js");
 const {newFc} = require("./flashcard.js");
+const {newGrow} = require("./growth.js");
 
 const defaults = () => ({
     version: DATA_VERSION,
@@ -27,11 +28,12 @@ const defaults = () => ({
     /** 经营统计：跨词累计；lastLedgerDay 按词卡 ID 做同日去重 */
     ledger: {water: 0, fert: 0, fruits: [], lastLedgerDay: {}},
     /**
-     * 闪卡联动设置。mode=legacy 时一切照旧；只有用户点了「接入闪卡」才切到 flashcard。
-     * 详见《词林-闪卡成长方案》§7。
+     * 闪卡联动设置。接入闪卡是**必选项**：确认种下后自动制卡，默认就是 flashcard 模式。
+     * mode=legacy 只作为「制卡还没成功」的临时过渡态保留，不再是用户可选项。
+     * 详见《词林-闪卡成长方案》。
      */
     flashcard: {
-        mode: "legacy",
+        mode: "flashcard",
         deckID: "",
         deckName: "词林",
         boundIds: [],
@@ -57,16 +59,15 @@ const migrate = (saved) => {
     if (!Array.isArray(out.flashcard.boundIds)) {
         out.flashcard.boundIds = [];
     }
-    if (out.flashcard.mode !== "flashcard") {
-        out.flashcard.mode = "legacy";
-    }
+    /* 接入闪卡是必选项：老数据一律升到 flashcard 模式，制卡由加载流程补齐。
+       legacy 只可能在「还没有卡 / 制卡失败」时短暂存在，不作为可选状态保留。 */
+    out.flashcard.mode = "flashcard";
     out.settings = Object.assign({}, base.settings, saved.settings || {});
     if (!out.cards || typeof out.cards !== "object") {
         out.cards = {};
     }
-    /* v1 → v2：给每张卡补一份空的复习记录（从没复习过）。
-       v2 → v3：再补一份闪卡投影（默认空）。只补缺，不动已有值 ——
-       老用户的 srs 复习进度一个字节都不能丢，新的 fc 也不覆盖已有投影。 */
+    /* v1 → v2：补空复习记录；v2 → v3：补闪卡投影；v3 → v4：补双轨成长字段。
+       只补缺，不动已有值 —— 老用户的进度一个字节都不能丢。 */
     Object.keys(out.cards).forEach((id) => {
         const c = out.cards[id];
         if (c && typeof c === "object") {
@@ -75,6 +76,9 @@ const migrate = (saved) => {
             }
             if (!c.fc || typeof c.fc !== "object") {
                 c.fc = newFc();
+            }
+            if (!c.grow || typeof c.grow !== "object") {
+                c.grow = newGrow();
             }
         }
     });
