@@ -87,6 +87,8 @@ const makeFertBag = () => {
 const createPanel = (ctx) => {
     const store = ctx.store;
     const app = ctx.app;
+    /** 闪卡联动控制器（sync.js）；没接入时 legacy 行为完全不变。 */
+    const flashcard = ctx.flashcard || null;
     /** 「今天」由外部注入（测试用），默认取本机日期。调度只看日期，不看时刻。 */
     const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());
 
@@ -107,6 +109,7 @@ const createPanel = (ctx) => {
     let footEl = null;
     let previewEl = null;
     let scanBtn = null;
+    let syncBtn = null;
     let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满
     let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘
     /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，
@@ -123,6 +126,7 @@ const createPanel = (ctx) => {
     /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
     let pending = null;
     let scanning = false;
+    let syncBusy = false;
     /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。
      *  kind='water' 浇水（认识/回忆），'fert' 施肥（单词填空）—— 题型不同，调度同一套。 */
     let review = null;
@@ -142,6 +146,9 @@ const createPanel = (ctx) => {
 
     /** 按 ID 取当前那份卡（复习会换掉对象，所以每次都重新取，别缓存引用）。 */
     const cardById = (id) => cards().list.find((c) => c.id === id);
+
+    /** 当前是否处于「思源闪卡主导」模式。legacy 下所有旧路径照旧。 */
+    const fcOn = () => !!(flashcard && typeof flashcard.isOn === "function" && flashcard.isOn());
 
     /* ---------- 渲染：状态栏 ---------- */
 
@@ -163,11 +170,47 @@ const createPanel = (ctx) => {
                 g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
                     : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
         }
+        statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",
+            fcOn() ? "闪卡主导" : "词林自复习"));
+
         if (scanBtn) {
             scanBtn.disabled = scanning || !g;
             scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
             scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";
         }
+        if (syncBtn) {
+            const usable = !!g && source === "garden";
+            syncBtn.hidden = !usable;
+            syncBtn.disabled = !usable || syncBusy;
+            syncBtn.textContent = syncBusy ? "同步中…" : (fcOn() ? "补充制卡" : "接入闪卡");
+            syncBtn.title = fcOn()
+                ? "把新种下的词卡补进卡包，并按闪卡存档校正树状态"
+                : "建「词林」卡包，把园里词卡批量做成思源闪卡";
+        }
+    };
+
+    /** 接入闪卡 / 补充制卡：只写闪卡卡包与插件数据，不碰用户笔记。 */
+    const syncFlashcards = async () => {
+        if (!flashcard || syncBusy) {
+            return;
+        }
+        syncBusy = true;
+        renderStatus();
+        try {
+            const r = await flashcard.bind();
+            /* 切换模式后旧的自出题复习视图不再适用，退回林分 */
+            mode = "stand";
+            review = null;
+            detailCard = null;
+            if (r && r.added) {
+                showMessage("已把 " + r.added + " 张词卡做成思源闪卡，树状态已按闪卡校正", 5000);
+            }
+        } catch (e) {
+            showMessage("接入闪卡失败：" + e.message, 6000, "error");
+        }
+        syncBusy = false;
+        renderStatus();
+        render();
     };
 
     /* ---------- 浇水 / 施肥动画（纯外观，不参与调度） ---------- */
@@ -194,14 +237,16 @@ const createPanel = (ctx) => {
      * 答题提交后播一段动画：洒水壶倾倒浇水 / 肥料袋撒肥，树轻微晃 / 长。
      * 只在视觉层加 DOM 与 class —— 不改 card、store、srs，调度完全不受影响。
      */
-    const playFx = (kind, out) => {
+    const playFx = (kind, out, opts) => {
         if (!fxLayer || !stage) {
             return;
         }
         clearFx();
         const isFert = kind === "fert";
         stage.classList.add(isFert ? "wf-fx--fert" : "wf-fx--water");
-        const right = !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);
+        const right = opts && opts.grow !== undefined
+            ? !!opts.grow
+            : !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);
         stage.classList.add(right ? "wf-fx--grow" : "wf-fx--wilt");
 
         /* 壶 / 袋从右上探入并倾倒；停在树冠上方，动画结束自动退场。 */
@@ -228,6 +273,24 @@ const createPanel = (ctx) => {
                 clearFx();
             }
         }, 2000);
+    };
+
+    /**
+     * 闪卡事件回传后的动画钩子。
+     * water / fert 播正向动画；again 传进来的是 null —— 重试是努力，不播掉叶。
+     * 动画仍然纯视觉，不碰 card / srs / fc，状态早在 sync.js 里回查快照算完了。
+     */
+    const flashFx = (action) => {
+        if (action === "water" || action === "fert") {
+            playFx(action, null, {grow: true});
+        }
+    };
+
+    /** 闪卡投影写回后的重绘钩子。 */
+    const onProjection = () => {
+        if (root) {
+            render();
+        }
     };
 
     /* ---------- 渲染：林分视图 ---------- */
@@ -479,6 +542,19 @@ const createPanel = (ctx) => {
         infoEl.replaceChildren();
         infoEl.hidden = false;
         const rec = srs.srsOf(card);
+        const fc = card.fc || {};
+        const reviewRow = fcOn()
+            ? ["复习", fc.reps
+                ? ("闪卡复习 " + fc.reps + " 次 · 重试 " + fc.lapses + " 次")
+                : "还没复习过"]
+            : ["复习", rec.reps + rec.lapses > 0
+                ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")
+                : "还没复习过"];
+        const waterRow = fcOn()
+            ? ["浇水", fc.lastReview
+                ? "由思源闪卡排期决定，复习后自动更新"
+                : "还没复习过，随时可以去闪卡复习"]
+            : ["浇水", waterStateText(card)];
         const rows = [
             ["词形", card.word],
             ["词性", card.pos],
@@ -489,10 +565,8 @@ const createPanel = (ctx) => {
             ["词根", card.root || "—"],
             ["语源", card.etym || "—"],
             ["词缀", card.affix || "—"],
-            ["复习", rec.reps + rec.lapses > 0
-                ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")
-                : "还没复习过"],
-            ["浇水", waterStateText(card)],
+            reviewRow,
+            waterRow,
         ];
         rows.forEach(([k, v]) => {
             const r = h("div", "wf-row");
@@ -537,23 +611,41 @@ const createPanel = (ctx) => {
         });
         actions.appendChild(back);
 
-        /* 浇水 = 复习（方案 §16 MVP 第 4 条）。示例词表不是用户的词，不让浇。 */
         const own = cards().source === "garden";
-        const st = srs.dueState(card, today());
-        const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");
-        water.type = "button";
-        water.disabled = !own;
-        water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";
-        water.addEventListener("click", () => startReview(card, "water"));
-        actions.appendChild(water);
+        if (fcOn()) {
+            /* 闪卡主导：出题 / 评分 / 排期全交给思源闪卡，词林只接结果。 */
+            const go = h("button", "wf-btn wf-btn--primary", "去闪卡复习");
+            go.type = "button";
+            go.disabled = !own;
+            go.title = own ? "打开思源闪卡复习；复习后这棵树会自动更新" : "示例词表没有对应闪卡 —— 先种下自己的词";
+            go.addEventListener("click", () => {
+                const bar = (typeof document !== "undefined" && document.getElementById)
+                    ? document.getElementById("barRiffCard") : null;
+                if (bar && typeof bar.click === "function") {
+                    bar.click();
+                } else {
+                    showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");
+                }
+            });
+            actions.appendChild(go);
+        } else {
+            /* 浇水 = 复习（legacy）。示例词表不是用户的词，不让浇。 */
+            const st = srs.dueState(card, today());
+            const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");
+            water.type = "button";
+            water.disabled = !own;
+            water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";
+            water.addEventListener("click", () => startReview(card, "water"));
+            actions.appendChild(water);
 
-        /* 施肥 = 填空复习（单词挖空，把空填好）。与浇水共用防刷规则，题型不同。 */
-        const fert = h("button", "wf-btn", st === "new" || st === "due" ? "施肥" : "再填一次");
-        fert.type = "button";
-        fert.disabled = !own;
-        fert.title = own ? "施肥就是拼写复习：把单词里挖掉的一段填上" : "示例词表不能施肥 —— 先种下自己的词";
-        fert.addEventListener("click", () => startReview(card, "fert"));
-        actions.appendChild(fert);
+            /* 施肥 = 填空复习（单词挖空，把空填好）。与浇水共用防刷规则，题型不同。 */
+            const fert = h("button", "wf-btn", st === "new" || st === "due" ? "施肥" : "再填一次");
+            fert.type = "button";
+            fert.disabled = !own;
+            fert.title = own ? "施肥就是拼写复习：把单词里挖掉的一段填上" : "示例词表不能施肥 —— 先种下自己的词";
+            fert.addEventListener("click", () => startReview(card, "fert"));
+            actions.appendChild(fert);
+        }
 
         if (DOC_ID_RE.test(card.id)) {
             const open = h("button", "wf-btn", "打开词卡文档");
@@ -1122,6 +1214,10 @@ const createPanel = (ctx) => {
         scanBtn.type = "button";
         scanBtn.addEventListener("click", scan);
         actions.appendChild(scanBtn);
+        syncBtn = h("button", "wf-btn", "接入闪卡");
+        syncBtn.type = "button";
+        syncBtn.addEventListener("click", syncFlashcards);
+        actions.appendChild(syncBtn);
         head.appendChild(actions);
         headEl = head;
         root.appendChild(head);
@@ -1214,13 +1310,14 @@ const createPanel = (ctx) => {
         gardenSize = null;
         pending = null;
         review = null;
+        syncBusy = false;
         if (root && root.parentNode) {
             root.parentNode.removeChild(root);
         }
         root = null;
     };
 
-    return {mount, render, resize, destroy};
+    return {mount, render, resize, destroy, flashFx, onProjection};
 };
 
 module.exports = {createPanel, DOC_ID_RE};

@@ -12,9 +12,10 @@
  */
 const {emptyCard} = require("./cards.js");
 const {newSrs} = require("./srs.js");
+const {newFc} = require("./flashcard.js");
 
 /** 记忆状态字段：重扫时保留旧值。别的字段都属于「形态」，用新解析的覆盖。 */
-const MEMORY_FIELDS = ["stage", "leafTier", "overdue", "pickedIdx", "srs"];
+const MEMORY_FIELDS = ["stage", "leafTier", "overdue", "pickedIdx", "srs", "fc"];
 
 /** 形态字段是否变了（记忆字段不算 —— 那些本来就要保留）。 */
 const shapeChanged = (a, b) => {
@@ -50,6 +51,7 @@ const mergeCards = (prev, scanned) => {
             /* 新卡：记忆状态用默认值（发芽 / 零叶 / 无逾期 / 空复习记录）—— 解析器不给记忆状态，
                我们也绝不替用户编造复习记录。 */
             next.srs = newSrs();
+            next.fc = newFc();
             cards[id] = next;
             added.push(id);
             return;
@@ -61,6 +63,9 @@ const mergeCards = (prev, scanned) => {
         });
         if (!next.srs) {
             next.srs = newSrs();
+        }
+        if (!next.fc) {
+            next.fc = newFc();
         }
         cards[id] = next;
         (shapeChanged(before, next) ? updated : kept).push(id);
@@ -197,7 +202,8 @@ const isFresh = (card) => !card
         && (card.leafTier === "zero" || !card.leafTier)
         && !(card.overdue > 0)
         && !((card.pickedIdx || []).length)
-        && !((card.srs && card.srs.reps) || 0));
+        && !((card.srs && card.srs.reps) || 0)
+        && !((card.fc && card.fc.reps) || 0));
 
 /** 整片园里有多少张卡还是默认记忆状态。 */
 const freshCount = (cards) => Object.keys(cards || {})

@@ -17,6 +17,8 @@ const files = [
     "parser.test.mjs",
     "plant.test.mjs",
     "srs.test.mjs",
+    "flashcard.test.mjs",
+    "sync.test.mjs",
     "panel.test.mjs",
     "stand.test.mjs",
     "bundle.test.mjs",

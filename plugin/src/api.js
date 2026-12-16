@@ -1,8 +1,8 @@
 /**
  * 思源内核接口的薄封装。
  *
- * 只包「读」接口 —— 插件对用户笔记**只读不写**（方案 §15、规范第 118 行）。
- * 要加写接口时先回方案里确认一遍，别顺手就写。
+ * 对用户笔记**只读不写**；唯一的写操作是闪卡卡包（建卡包 / 制卡 / 移除），
+ * 而且只由用户点按钮触发，绝不写用户笔记正文。见《词林-闪卡成长方案》§2.3。
  *
  * 统一走 fetchSyncPost：它返回 Promise，错误由我们自己处理，
  * 不弹思源自带的错误提示（process 传 false），免得同一个错误弹两遍。
@@ -52,4 +52,24 @@ module.exports = {
      * 注意：内核默认最多返回 500 行（响应里 truncated=true），要更多得自己在语句里写 LIMIT。
      */
     sql: (stmt) => post("/api/query/sql", {stmt}),
+
+    /* ---------- 闪卡（思源 3.8.x 起就有，3.9.0 仍保留） ---------- */
+
+    /** 列出全部卡包 → [{id, name, size, created, updated}] */
+    getRiffDecks: () => post("/api/riff/getRiffDecks", {}),
+
+    /** 建专属卡包 → {id, name, size} */
+    createRiffDeck: (name) => post("/api/riff/createRiffDeck", {name}),
+
+    /** 批量制卡：blockIDs 就是词卡文档 ID → {id, name, size} */
+    addRiffCards: (deckID, blockIDs) => post("/api/riff/addRiffCards", {deckID, blockIDs}),
+
+    /** 从卡包移除闪卡（需用户确认后调用，删卡不可逆） */
+    removeRiffCards: (deckID, blockIDs) => post("/api/riff/removeRiffCards", {deckID, blockIDs}),
+
+    /**
+     * 批量快照（权威数据源）→ {blocks: [{id, riffCardID, riffCard: {due, reps, lapses, state, lastReview}}]}
+     * 注意：返回的块顺序不保证与请求一致，调用方必须按 id 对号入座。
+     */
+    getRiffCardsByBlockIDs: (blockIDs) => post("/api/riff/getRiffCardsByBlockIDs", {blockIDs}),
 };

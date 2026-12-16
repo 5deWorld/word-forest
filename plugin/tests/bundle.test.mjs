@@ -135,10 +135,12 @@ check("onLayoutReady 读入数据（首次运行为默认值）", async () => {
     plugin.onload();
     return plugin.onLayoutReady().then(() => {
         const d = plugin.store.data;
-        assert(d.version === 2, "版本号不对（v2 起每张卡带复习记录 srs）");
+        assert(d.version === 3, "版本号不对（v3 起带闪卡投影 fc）");
         assert(d.garden === null, "首次运行 garden 应为 null");
         assert(typeof d.cards === "object" && Object.keys(d.cards).length === 0, "首次运行不应有词卡");
         assert(d.settings && d.settings.autoPage === true, "默认设置不对");
+        assert(d.flashcard && d.flashcard.mode === "legacy" && d.flashcard.deckName === "词林", "闪卡默认配置不对");
+        assert(d.ledger && typeof d.ledger.lastLedgerDay === "object", "账本去重表缺失");
     });
 });
 
