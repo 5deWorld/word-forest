@@ -113,6 +113,15 @@ check("园里删掉的卡随之移除，不留幽灵树", () => {
     eq(Object.keys(r.cards), [ID_A], "结果里只剩 A");
 });
 
+check("keepRemoved：文档删掉的树连同记忆状态原样保留", () => {
+    const prev = {[ID_A]: planted(ID_A, "analyze"), [ID_B]: planted(ID_B, "analysis")};
+    const r = PL.mergeCards(prev, {[ID_A]: scanned(ID_A, "analyze")}, {keepRemoved: true});
+    eq(r.removed, [ID_B], "仍要报告文档已删");
+    eq(Object.keys(r.cards).sort(), [ID_A, ID_B].sort(), "树不能消失");
+    eq(r.cards[ID_B].stage, prev[ID_B].stage, "复习阶段原样保留");
+    eq(r.cards[ID_B].pickedIdx, prev[ID_B].pickedIdx, "已摘果原样保留");
+});
+
 check("合并：新增 / 更新 / 保留 / 移除 各归各位", () => {
     const prev = {
         [ID_A]: planted(ID_A, "analyze"),
@@ -192,6 +201,32 @@ check("预览分组：真实夹具的 stats 各组数字对得上", () => {
         assert(Array.isArray(x.rows) && x.rows.length, "组内没有行：" + x.key);
         x.rows.forEach((row) => assert(row.length === 2, "行必须是 [名, 值]：" + x.key));
     });
+});
+
+/* ---------- pendingStats ---------- */
+
+check("待种下统计：只数传入的新卡，口径与解析器一致", () => {
+    const cards = {
+        a: Object.assign(emptyCard("analyze", "a"), {pos: "v."}),
+        b: Object.assign(emptyCard("analysis", "b"), {pos: "n"}),
+        c: Object.assign(emptyCard("figure out", "c"), {pos: "phr"}),
+        d: Object.assign(emptyCard("Shandong Normal University", "d"), {pos: "pn"}),
+    };
+    const s = PL.pendingStats(cards, ["a", "c"]);
+    eq(s.docs, 2, "文档 = 新卡数");
+    eq(s.cards, 2, "词卡 = 新卡数");
+    eq(s.words, 1, "analyze 算单词，figure out 带空格不算");
+    eq(s.phrases, 1, "短语 1");
+    eq(s.properNouns, 0, "专名不在新卡里就不计入");
+});
+
+check("待种下统计：空新卡列表全为 0，忽略找不到的 ID", () => {
+    const cards = {a: emptyCard("a", "a")};
+    const s = PL.pendingStats(cards, []);
+    eq(s.cards, 0, "空列表");
+    eq(s.words, 0, "空列表单词数");
+    const s2 = PL.pendingStats(cards, ["a", "missing"]);
+    eq(s2.cards, 1, "找不到的 ID 该忽略");
 });
 
 /* ---------- sampleOf ---------- */

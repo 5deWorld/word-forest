@@ -15,7 +15,7 @@ const core = require("./core.js");
 const {buildStand} = require("./stand.js");
 const {sampleCards, cardToParams} = require("./cards.js");
 const {listDocs, scanGarden} = require("./parser.js");
-const {mergeCards, previewGroups, sampleOf, freshCount} = require("./plant.js");
+const {mergeCards, previewGroups, pendingStats, sampleOf, freshCount} = require("./plant.js");
 const srs = require("./srs.js");
 const api = require("./api.js");
 const {Dialog, showMessage, openTab} = require("siyuan");
@@ -125,8 +125,11 @@ const createPanel = (ctx) => {
     let resizeTimer = null;
     /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
     let pending = null;
+    /** 监听到新文档后台重扫后的待确认提示：{count, words}。仍走 pending → 确认种下。 */
+    let newHint = null;
     let scanning = false;
     let syncBusy = false;
+    let autoScanning = false;   // 后台重扫串行，避免连续建文档时几次扫描互相覆盖
     /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。
      *  kind='water' 浇水（认识/回忆），'fert' 施肥（单词填空）—— 题型不同，调度同一套。 */
     let review = null;
@@ -172,7 +175,24 @@ const createPanel = (ctx) => {
         }
         statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",
             fcOn() ? "闪卡主导" : "词林自复习"));
-
+        /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：
+           点这一下才切到预览页，再点「确认种下」才写盘。 */
+        if (newHint && pending && !scanning) {
+            const chip = h("button", "wf-badge wf-badge--new",
+                (newHint.label || "词卡变化") + " " + newHint.count + " " + (newHint.unit || "处") + " · 点此查看");
+            chip.type = "button";
+            chip.title = "刚发现：" + newHint.words.slice(0, 8).join("、");
+            chip.addEventListener("click", () => {
+                if (!pending) {
+                    return;
+                }
+                mode = "preview";
+                detailCard = null;
+                review = null;
+                render();
+            });
+            statusEl.appendChild(chip);
+        }
         if (scanBtn) {
             scanBtn.disabled = scanning || !g;
             scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
@@ -951,9 +971,10 @@ const createPanel = (ctx) => {
             pending = {
                 garden: g,
                 result,
-                merged: mergeCards(store.data.cards, result.cards),
+                merged: mergeCards(store.data.cards, result.cards, {keepRemoved: true}),
                 at: Date.now(),
             };
+            newHint = null;
             mode = "preview";
             detailCard = null;
             review = null;
@@ -986,26 +1007,85 @@ const createPanel = (ctx) => {
             return;
         }
         pending = null;
+        newHint = null;
         review = null;
         mode = "stand";
         page = 1;
         detailCard = null;
         render();
-        showMessage("已种下 " + n + " 棵树（新增 " + merged.added.length
-            + " · 形态有变 " + merged.updated.length + " · 移除 " + merged.removed.length + "）", 5000, "info");
+        showMessage("新种下 " + merged.added.length + " 棵（园内共 " + n + " 棵"
+            + " · 形态有变 " + merged.updated.length + " · 园里已删（树保留）" + merged.removed.length + "）", 5000, "info");
     };
 
     const cancelPreview = () => {
         pending = null;
+        newHint = null;
         review = null;
         mode = "stand";
         render();
     };
 
+    /**
+     * 监听到新增 / 修改 / 删除：后台重扫一遍，真有形态变化才停在 pending 里提示。
+     * 删除绝不移除树 —— mergeCards 用 keepRemoved，删掉的卡连同记忆状态原样保留。
+     * 这里也不自动写 store —— 和手动扫描同一条规则：提示 → 预览 → 点「确认种下」才落盘。
+     */
+    const onGardenChange = async (events) => {
+        if (!root || autoScanning || !events || !events.length) {
+            return;
+        }
+        const g = store.data.garden;
+        /* 已有待确认结果（可能是用户自己扫出来的）就不覆盖；正在看预览更不打扰。 */
+        if (!g || pending || mode === "preview") {
+            return;
+        }
+        autoScanning = true;
+        try {
+            const result = await scanGarden(g.notebook, g.path);
+            const merged = mergeCards(store.data.cards, result.cards, {keepRemoved: true});
+            const ids = new Set();
+            events.forEach((e) => {
+                if (!e) {
+                    return;
+                }
+                (e.ids || (e.id ? [e.id] : [])).forEach((id) => ids.add(String(id)));
+            });
+            const hasCreate = events.some((e) => e && e.kind === "create");
+            const hasDelete = events.some((e) => e && e.kind === "delete");
+            /* 首次扫描时 merged.added 是整片园 —— 提示里只报这次事件新建的那几张。 */
+            const added = ids.size ? merged.added.filter((id) => ids.has(id)) : merged.added;
+            const changed = added.concat(merged.updated);
+            if (!changed.length) {
+                if (hasDelete) {
+                    showMessage("词林：词卡已删除，对应的树保留不变", 4000, "info");
+                }
+                return;     // 分组 / 空文档，或只是没改到形态
+            }
+            const onlyNew = hasCreate && !merged.updated.length && changed.length === added.length;
+            pending = {garden: g, result, merged, at: Date.now()};
+            newHint = {
+                count: changed.length,
+                words: changed.map((id) => merged.cards[id] && merged.cards[id].word).filter(Boolean),
+                label: onlyNew ? "新单词" : "词卡变化",
+                unit: onlyNew ? "棵" : "处",
+            };
+            renderStatus();
+            showMessage("词林：发现 " + changed.length + (onlyNew ? " 棵新树" : " 处词卡变化")
+                + "，点侧栏提示查看并种下", 6000, "info");
+        } catch (e) {
+            console.error("[word-forest] 词卡变化后台重扫失败：", e);
+        } finally {
+            autoScanning = false;
+        }
+    };
+
     const renderPreview = () => {
         const {garden, result, merged} = pending;
         const stats = result.stats || {};
-        const total = Object.keys(merged.cards).length;
+        /* 预览与按钮都只算「待种下」的新卡，已种下的树不重复计入。
+           诊断组（引用 / 漂移 / 缺栏）仍展示整园解析情况，那是解析器体检，不是种树清单。 */
+        const toPlant = merged.added.length;
+        const freshStats = pendingStats(result.cards, merged.added);
         previewEl.replaceChildren();
         previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));
         previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));
@@ -1021,7 +1101,22 @@ const createPanel = (ctx) => {
             return grid;
         };
 
-        previewGroups(stats).forEach((g) => {
+        const groups = previewGroups(stats);
+        /* 第一组换成「待种下」口径：只数这次要点确认才新增的卡。
+           后面的诊断组（跳过 / 引用 / 漂移 / 缺栏）仍用全园 stats —— 那是解析器体检表。 */
+        groups[0] = {
+            key: "cards",
+            title: "待种下的新词卡",
+            rows: [
+                ["文档", freshStats.docs],
+                ["词卡", freshStats.cards],
+                ["单词", freshStats.words],
+                ["短语", freshStats.phrases],
+                ["专有名词", freshStats.properNouns],
+            ],
+            note: "只统计这次要点确认才新增的卡；已种下的 " + Object.keys(store.data.cards || {}).length + " 棵树不计入。",
+        };
+        groups.forEach((g) => {
             const box = h("div", "wf-preview-group");
             box.appendChild(h("div", "wf-preview-gtitle", g.title));
             box.appendChild(gridOf(g.rows));
@@ -1040,17 +1135,24 @@ const createPanel = (ctx) => {
                 ["新增", merged.added.length],
                 ["形态有变", merged.updated.length],
                 ["原样保留", merged.kept.length],
-                ["移除", merged.removed.length],
+                ["园里已删（树保留）", merged.removed.length],
             ]));
             box.appendChild(h("div", "wf-preview-note",
-                "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；园里删掉的卡会移除。"));
+                "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；文档删掉后这棵树也留着。"));
             previewEl.appendChild(box);
         }
 
-        const sample = sampleOf(merged.cards, 6);
+        /* 抽样只看这次要新种的卡 —— 已种下的树不该混进来。 */
+        const newCards = {};
+        merged.added.forEach((id) => {
+            if (result.cards[id]) {
+                newCards[id] = result.cards[id];
+            }
+        });
+        const sample = sampleOf(newCards, 6);
         if (sample.length) {
             const box = h("div", "wf-preview-group");
-            box.appendChild(h("div", "wf-preview-gtitle", "抽样看看认得对不对"));
+            box.appendChild(h("div", "wf-preview-gtitle", "新词抽样：看看认得对不对"));
             sample.forEach((s) => {
                 const row = h("div", "wf-preview-sample");
                 row.appendChild(h("span", "wf-preview-word", s.word));
@@ -1062,9 +1164,20 @@ const createPanel = (ctx) => {
         }
 
         const actions = h("div", "wf-actions");
-        const ok = h("button", "wf-btn wf-btn--primary", total > 0 ? "确认种下 " + total + " 棵" : "没有可种的词卡");
+        /* 主数字只报未播种的新卡。没有新卡但形态有变时仍要能确认（否则监听到的修改落不了盘），
+           这时文案写明「只更新、不新种」，按钮文案仍以「确认种下 0 棵」开头保持可预期。 */
+        const changes = merged.updated.length + merged.removed.length;
+        let okLabel;
+        if (toPlant > 0) {
+            okLabel = "确认种下 " + toPlant + " 棵";
+        } else if (changes > 0) {
+            okLabel = "确认种下 0 棵（只更新 " + changes + " 处）";
+        } else {
+            okLabel = "没有新词可种";
+        }
+        const ok = h("button", "wf-btn wf-btn--primary", okLabel);
         ok.type = "button";
-        ok.disabled = total <= 0;
+        ok.disabled = toPlant <= 0 && changes <= 0;
         ok.addEventListener("click", confirmPlant);
         const cancel = h("button", "wf-btn", "取消");
         cancel.type = "button";
@@ -1122,6 +1235,7 @@ const createPanel = (ctx) => {
             }
             dialog.destroy();
             pending = null;
+            newHint = null;
             page = 1;
             mode = "stand";
             render();
@@ -1317,7 +1431,7 @@ const createPanel = (ctx) => {
         root = null;
     };
 
-    return {mount, render, resize, destroy, flashFx, onProjection};
+    return {mount, render, resize, destroy, flashFx, onProjection, onGardenChange};
 };
 
 module.exports = {createPanel, DOC_ID_RE};

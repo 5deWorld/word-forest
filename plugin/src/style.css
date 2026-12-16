@@ -93,6 +93,19 @@
     color: var(--b3-theme-on-secondary);
 }
 
+/* 新增单词的待确认提示：可点，点了才进预览页（不自动种下）。 */
+.wf-badge--new {
+    border: 0;
+    cursor: pointer;
+    background: var(--b3-theme-primary-light);
+    color: var(--b3-theme-on-primary);
+    font-family: inherit;
+}
+
+.wf-badge--new:hover {
+    background: var(--b3-theme-primary);
+}
+
 .wf-status-text {
     overflow: hidden;
     text-overflow: ellipsis;

@@ -10,6 +10,7 @@ const {Plugin, showMessage} = require("siyuan");
 const {createStore} = require("./store.js");
 const {createPanel} = require("./panel.js");
 const {createSync} = require("./sync.js");
+const {createWatcher} = require("./watch.js");
 const api = require("./api.js");
 const srs = require("./srs.js");
 
@@ -26,6 +27,23 @@ module.exports = class WordForest extends Plugin {
     onload() {
         this.store = createStore(this);
         this.panel = null;
+        /* 面板没打开时听到的变化先攒着，等 dock 挂载后交给面板处理。 */
+        this.queuedChanges = [];
+        if (this.eventBus) {
+            this.watcher = createWatcher({
+                eventBus: this.eventBus,
+                garden: () => this.store.data.garden,
+                /* 改 / 删广播没有路径，靠已种下的卡片 ID 认领。 */
+                cardIds: () => Object.keys(this.store.data.cards || {}),
+                onNew: (batch) => {
+                    if (this.panel) {
+                        this.panel.onGardenChange(batch);
+                    } else {
+                        this.queuedChanges.push(...batch);
+                    }
+                },
+            });
+        }
 
         /* 闪卡联动：订阅思源 3.8.x 起就有的 click-flashcard-action。
            事件只在思源内复习时广播；外部复习靠 onLayoutReady 的冷对账兜底。 */
@@ -55,6 +73,11 @@ module.exports = class WordForest extends Plugin {
             init: (custom) => {
                 this.panel = createPanel({store: this.store, app: this.app, flashcard: this.sync});
                 this.panel.mount(custom.element);
+                if (this.queuedChanges.length) {
+                    const batch = this.queuedChanges;
+                    this.queuedChanges = [];
+                    this.panel.onGardenChange(batch);
+                }
             },
             resize: () => {
                 if (this.panel) {
@@ -93,6 +116,11 @@ module.exports = class WordForest extends Plugin {
         if (this.eventBus && this.flashHandler && typeof this.eventBus.off === "function") {
             this.eventBus.off("click-flashcard-action", this.flashHandler);
             this.flashHandler = null;
+        }
+        if (this.watcher) {
+            this.watcher.destroy();
+            this.watcher = null;
+            this.queuedChanges = [];
         }
         if (this.panel) {
             this.panel.destroy();
