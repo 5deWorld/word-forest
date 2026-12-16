@@ -16,7 +16,111 @@ const {cardToParams} = require("./cards.js");
 const {
     generateTree, layoutForest, forestMetrics,
     GROUND, mix, dstr, ellipse, clamp, r2, aerialPrims, stageName,
+    mulberry32, hashStr,
 } = core;
+
+/* ============================================================
+ * 天空带与远山（林分视图顶部的「留白」）
+ *
+ * 顶部留白原本是给悬停单词提示留的位置，但只有几个像素 —— 提示一弹出来就盖住第一排的树苗。
+ * 现在把它做成一条真正的天空带：整片林子下移 `sky` 像素，带内没有任何树，
+ * 提示永远落在天空里；同时把这条空白画成天空 + 远山（白天），不再是一片空。
+ *
+ * 昼夜切换**以后再加**：所有颜色都放在 SKY_THEMES 里，buildStand 收 `timeOfDay`，
+ * 届时按「显示时间」选主题即可，图元结构不用动。现在只有 day。
+ * ============================================================ */
+const SKY_THEMES = {
+    day: {
+        /** 天顶 → 地平线的渐变两端（用色带模拟，core.buildSVG 的图元只吃纯色 fill） */
+        top: "#7fbde8",
+        bottom: "#eef6f1",
+        /** 太阳：位置按画布宽 / 天空带高的比例定，重绘不跳 */
+        sun: {f: "#fff3bd", halo: "#fffbe2", x: 0.86, y: 0.34, r: 13, haloK: 2.2, haloO: 0.6},
+        /** 云：固定三朵，避开左上角（那里是单词提示的位置） */
+        clouds: [
+            {x: 0.44, y: 0.3, s: 1},
+            {x: 0.66, y: 0.52, s: 0.78},
+            {x: 0.3, y: 0.62, s: 0.66},
+        ],
+        cloud: {f: "#ffffff", o: 0.86},
+        /** 远山由远到近：越远越淡越冷、山脚越高；越近越实、略带绿。 */
+        hills: [
+            {f: "#c3d8e6", lift: 0.66, amp: 0.3, seed: 3, step: 46},
+            {f: "#a9c4d3", lift: 0.38, amp: 0.26, seed: 11, step: 38},
+            {f: "#93b3a9", lift: 0.14, amp: 0.22, seed: 23, step: 30},
+        ],
+    },
+    /* night: {...} —— 以后按显示时间加在这里，结构与 day 一致即可 */
+};
+
+/** 一条山脊：固定种子 + 正弦叠加，宽度方向平滑，封口到 bottomY（会被地面盖住）。 */
+const ridgePath = (W, baseY, amp, seed, step, bottomY) => {
+    const rnd = mulberry32(hashStr("word-forest-sky-" + seed));
+    const pts = [];
+    for (let x = -step; x <= W + step; x += step) {
+        const n = Math.sin(x * 0.012 + seed) * 0.5 + Math.sin(x * 0.031 + seed * 1.7) * 0.3 + (rnd() - 0.5) * 0.35;
+        pts.push([x, baseY - amp * (0.55 + 0.45 * n)]);
+    }
+    const cmds = [["M", r2(pts[0][0]), r2(pts[0][1])]];
+    for (let i = 1; i < pts.length; i++) {
+        /* 以前一点作控制点、过两点的中点 —— 折线就成了起伏的山脊 */
+        const p0 = pts[i - 1];
+        const p1 = pts[i];
+        cmds.push(["Q", r2(p0[0]), r2(p0[1]), r2((p0[0] + p1[0]) / 2), r2((p0[1] + p1[1]) / 2)]);
+    }
+    const last = pts[pts.length - 1];
+    cmds.push(["L", r2(last[0]), r2(last[1])]);
+    cmds.push(["L", r2(last[0]), r2(bottomY)]);
+    cmds.push(["L", r2(pts[0][0]), r2(bottomY)]);
+    cmds.push(["Z"]);
+    return dstr(cmds);
+};
+
+/** 一朵云 = 几个椭圆拼成的同一 path（一个 path 里多个子路径，一起 fill）。 */
+const cloudPath = (cx, cy, s) => dstr([]
+    .concat(ellipse(cx, cy, 24 * s, 7.5 * s))
+    .concat(ellipse(cx - 11 * s, cy - 5 * s, 11 * s, 8 * s))
+    .concat(ellipse(cx + 6 * s, cy - 7 * s, 13 * s, 9.5 * s))
+    .concat(ellipse(cx + 17 * s, cy - 1 * s, 9 * s, 6 * s)));
+
+/**
+ * 生成天空带的图元（纯数据，渲染层照着画；每项 {k, f, o?, d}）。
+ * @param {number} W        画布宽
+ * @param {number} skyH     天空带高度（没有任何树落在这条带里）
+ * @param {number} horizon  地平线 y（地面顶边）—— 天空一直铺到这里
+ * @param {string} timeOfDay 主题名，现在只有 "day"
+ */
+const buildSky = (W, skyH, horizon, timeOfDay) => {
+    const th = SKY_THEMES[timeOfDay] || SKY_THEMES.day;
+    const out = [];
+    /* 天空：色带自上而下由天顶过渡到地平线；每条多画 0.6px 免得露出缝 */
+    const BANDS = 14;
+    for (let i = 0; i < BANDS; i++) {
+        const y0 = horizon * i / BANDS;
+        const y1 = horizon * (i + 1) / BANDS + 0.6;
+        out.push({
+            k: "sky", f: mix(th.top, th.bottom, i / (BANDS - 1)),
+            d: dstr([["M", 0, r2(y0)], ["L", W, r2(y0)], ["L", W, r2(y1)], ["L", 0, r2(y1)], ["Z"]]),
+        });
+    }
+    /* 太阳：一圈淡光晕 + 本体 */
+    if (th.sun) {
+        const cx = W * th.sun.x;
+        const cy = skyH * th.sun.y;
+        out.push({k: "sun", f: th.sun.halo, o: th.sun.haloO, d: dstr(ellipse(cx, cy, th.sun.r * th.sun.haloK, th.sun.r * th.sun.haloK))});
+        out.push({k: "sun", f: th.sun.f, d: dstr(ellipse(cx, cy, th.sun.r, th.sun.r))});
+    }
+    /* 云 */
+    (th.clouds || []).forEach((c) => {
+        out.push({k: "cloud", f: th.cloud.f, o: th.cloud.o, d: cloudPath(W * c.x, skyH * c.y, c.s)});
+    });
+    /* 远山：由远到近画，最后一层离地平线最近 */
+    (th.hills || []).forEach((hl) => {
+        const baseY = horizon - skyH * hl.lift;
+        out.push({k: "hill", f: hl.f, d: ridgePath(W, baseY, skyH * hl.amp, hl.seed, hl.step, horizon + 2)});
+    });
+    return out;
+};
 
 /**
  * 量一棵树的「尺寸」：先按 scale=1 生成一次，量出冠宽 / 冠高，布局才有依据。
@@ -201,11 +305,18 @@ const solvePageSize = (cards, W, opt) => {
  * @param {number}  opt.aerialK    透视强度
  * @param {boolean} opt.lod        是否按落位缩放降档（园内档抽稀叶片）
  * @param {boolean} opt.mycelium   是否画地下菌丝
+ * @param {number}  opt.sky        天空带高度（像素，默认 0 = 不启用）：整片林子下移这么多，
+ *                                 带内不放树，渲染层在这里画天空与远山，悬停的单词提示也落在这里
+ * @param {string}  opt.timeOfDay  天空主题（默认 "day"；昼夜切换以后再加，结构已留好）
  */
 const buildStand = (cards, opt) => {
     opt = opt || {};
     const W = +opt.width || 720;
     const Htarget = +opt.height || 0;
+    /* 天空带：整片林子下移这么多像素，带内不放树 —— 悬停的单词提示落在这里，不会盖住树苗。
+       0 = 不启用（旧行为：树顶贴着画布上沿），面板渲染时传 SKY_H。 */
+    const sky = Math.max(0, Math.round(+opt.sky || 0));
+    const forestH = Htarget > 0 ? Math.max(0, Htarget - sky) : 0;
     const u = W / 720;
     const trees = [];
     const labels = [];
@@ -226,7 +337,8 @@ const buildStand = (cards, opt) => {
     let per = (+opt.pageSize > 0) ? Math.min(+opt.pageSize, N) : N;
     let auto = null;
     if (opt.autoPage !== false && N > 0) {
-        auto = solvePageSize(sorted, W, opt);
+        /* 自动分页按「森林区」的高度求每页树数：天空带不种树，不能算进去 */
+        auto = solvePageSize(sorted, W, Object.assign({}, opt, {height: forestH}));
         per = Math.min(N, auto.per);
     }
     per = Math.max(1, per);
@@ -236,10 +348,11 @@ const buildStand = (cards, opt) => {
 
     const items = itemsOf(slice);
     const L = layoutForest(items, W, {
-        aerial: opt.aerial !== false, order: "alpha", targetH: Htarget,
+        aerial: opt.aerial !== false, order: "alpha", targetH: forestH,
     });
-    const H = L.H;
-    const gy = L.gy;
+    /* 画布总高 = 森林区 + 天空带；地平线、树的落位、菌丝、热区一律跟着下移 sky */
+    const H = L.H + sky;
+    const gy = L.gy + sky;
 
     /* 地面：整片连续，只有一种颜色（方案 §4.2：土地统一一色） */
     ground.push({f: GROUND.top, d: dstr([["M", 0, gy], ["L", W, gy], ["L", W, H], ["L", 0, H], ["Z"]])});
@@ -261,7 +374,7 @@ const buildStand = (cards, opt) => {
             t.prims = aerialPrims(t.prims, dp, akF);
         }
         trees.push(Object.assign(t, {
-            x: it.x, y: it.y, scale: it.scale, opacity: 1,
+            x: it.x, y: r2(it.y + sky), scale: it.scale, opacity: 1,
             id: "f" + it.idx, row: it.row, depth: r2(dp),
             info: {
                 cardId: it.card.id,
@@ -319,11 +432,15 @@ const buildStand = (cards, opt) => {
     });
 
     const model = {
-        w: W, h: H, trees, labels, hotspots: hot, ground, mycelium: myc, layout: L,
+        w: W, h: H, trees, labels, hotspots: hot, ground, mycelium: myc,
+        /* 天空带图元（天空色带 + 太阳 + 云 + 远山）；sky=0 时为空数组，渲染层直接跳过 */
+        sky: sky > 0 ? buildSky(W, sky, gy, opt.timeOfDay) : [],
+        skyH: sky,
+        layout: Object.assign({}, L, {gy, H}),
         paging: {total: N, per, pages, page, shown: slice.length, auto},
     };
     model.metrics = forestMetrics(model);
     return model;
 };
 
-module.exports = {buildStand, solvePageSize, itemsOf};
+module.exports = {buildStand, solvePageSize, itemsOf, buildSky, SKY_THEMES};

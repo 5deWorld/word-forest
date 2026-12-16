@@ -105,10 +105,29 @@
             removeRiffCards: (deckID, blockIDs) => post("/api/riff/removeRiffCards", {deckID, blockIDs}),
         
             /**
-             * 批量快照（权威数据源）→ {blocks: [{id, riffCardID, riffCard: {due, reps, lapses, state, lastReview}}]}
-             * 注意：返回的块顺序不保证与请求一致，调用方必须按 id 对号入座。
+             * 按卡包分页列卡（**快照与钉卡的唯一数据源**）
+             * → {blocks: [{id, riffCardID, riffCard: {due, reps, lapses, state, lastReview}}], total, pageCount}
+             *
+             * 为什么不用 `/api/riff/getRiffCardsByBlockIDs`：内核那个接口只读**内置卡包**
+             * （kernel/model/flashcard.go 的 GetFlashcardsByBlockIDs 用的是 Decks[builtinDeckID]），
+             * 而词林的卡全在「词林」卡包里 —— 用它取快照永远取不到东西。
+             *
+             * page 从 1 开始（内核不校验，page=0 会越界）；pageSize 不传时内核默认 20。
              */
-            getRiffCardsByBlockIDs: (blockIDs) => post("/api/riff/getRiffCardsByBlockIDs", {blockIDs}),
+            getRiffCards: (deckID, page, pageSize) => post("/api/riff/getRiffCards", {
+                id: deckID,
+                page: page || 1,
+                pageSize: pageSize || 200,
+            }),
+        
+            /**
+             * 3.9.0 起：查闪卡 V2 迁移状态 → {state, ...}。
+             *
+             * state="active"（另有 preparing / legacy_diverged）表示内核已切到 V2 会话，
+             * 旧 riff 接口由兼容层代理、`updateCards` 钩子与 `click-flashcard-action` 都不再走。
+             * 3.8.x 没有这个接口，调用会失败 —— 调用方据此回退到旧的钉卡路径。
+             */
+            getFlashcardMigrationStatus: () => post("/api/flashcard/getMigrationStatus", {}),
         };
     };
 
@@ -2423,7 +2442,10 @@
                 return Number.isFinite(v) && v > 0 ? v : 0;
             }
             const t = Date.parse(String(v));
-            return Number.isFinite(t) ? t : 0;
+            /* 内核对「从没复习过」的卡不会把 lastReview 置空，而是序列化成零时间
+               （0001-01-01T00:00:00Z）—— 解析出来是个负数。必须当成 0，
+               否则 due − lastReview 会算出天文数字的间隔，把树直接顶成成材。 */
+            return Number.isFinite(t) && t > 0 ? t : 0;
         };
         
         /** 阶段 / 叶量只由 S 决定，阈值与原方案一致。 */
@@ -2459,8 +2481,8 @@
         };
         
         /**
-         * getRiffCardsByBlockIDs 返回的单个块 → 归一化快照。
-         * riffCardID 为空表示这块没制卡，返回 null（调用方据此退回发芽并提示）。
+         * `/api/riff/getRiffCards`（按卡包列卡）返回的单个块 → 归一化快照。
+         * riffCardID 为空表示这块在这个卡包里没制卡，返回 null（调用方据此退回发芽并提示）。
          */
         const snapshotOf = (block) => {
             if (!block || typeof block !== "object") {
@@ -2560,6 +2582,23 @@
         const RATING_BY_TYPE = {"1": "again", "2": "hard", "3": "good", "4": "easy"};
         const ratingOf = (type) => RATING_BY_TYPE[String(type)] || null;
         
+        /**
+         * 评分事件 → 评分名，兼容两代思源：
+         *   · 3.8.x `click-flashcard-action`：{type: "1".."4", card: {blockID}}
+         *   · 3.9.0 `flashcard-review-rating-submitted`：{rating: "again"/"hard"/"good"/"easy", cardID}
+         * 翻面 / 跳过等非评分事件返回 null。
+         */
+        const RATING_NAMES = {again: 1, hard: 1, good: 1, easy: 1};
+        const eventRatingOf = (detail) => {
+            if (!detail || typeof detail !== "object") {
+                return null;
+            }
+            if (typeof detail.rating === "string" && RATING_NAMES[detail.rating]) {
+                return detail.rating;
+            }
+            return ratingOf(detail.type);
+        };
+        
         /** stage / leafTier 是否有升档（施肥判定必须用回查后的新投影比旧投影）。 */
         const isUpgrade = (before, after) => {
             const b = before || newFc();
@@ -2597,6 +2636,7 @@
             applyToCard,
             overdueOf,
             ratingOf,
+            eventRatingOf,
             isUpgrade,
             actionOf,
         };
@@ -2920,11 +2960,14 @@
          *
          * 里程碑一只做侧栏面板：园目录选择 + 林分视图 + 悬停 / 点击详情。
          */
-        const {Plugin, showMessage} = require("siyuan");
+        /* openTab 是 siyuan 导出的函数，**不是** Plugin 实例的方法（app/src/plugin/API.ts）。
+           它要的 options.app 也必须给：卡包页签的 init/update 靠 options.app.plugins 逐个调 updateCards。 */
+        const {Plugin, showMessage, openTab} = require("siyuan");
         const {createStore} = require("./store.js");
         const {createPanel} = require("./panel.js");
         const {createSync} = require("./sync.js");
         const {createWatcher} = require("./watch.js");
+        const {applyPin} = require("./pin.js");
         const api = require("./api.js");
         const srs = require("./srs.js");
         
@@ -2959,20 +3002,45 @@
                     });
                 }
         
-                /* 闪卡联动：订阅思源 3.8.x 起就有的 click-flashcard-action。
-                   事件只在思源内复习时广播；外部复习靠 onLayoutReady 的冷对账兜底。 */
+                /* 闪卡联动：3.8.x 订阅 click-flashcard-action；3.9.0 切到 V2 会话后改广播
+                   flashcard-review-rating-submitted（载荷 {cardID, rating: "again"/"hard"/"good"/"easy"}）。
+                   两个都订阅，由 sync.handleEvent 归一化；事件只在思源内复习时广播，
+                   外部复习靠 onLayoutReady 的冷对账兜底。 */
                 this.sync = createSync({
                     store: this.store,
                     api,
                     getPanel: () => this.panel,
                     showMessage,
                     today: () => srs.todayStr(new Date()),
+                    /* 钉卡要打开原生闪卡复习页签 —— 用 siyuan 导出的 openTab，并补上 app。 */
+                    openTab: typeof openTab === "function" ? (opts) => {
+                        const options = Object.assign({app: this.app}, opts || {});
+                        /* 3.8.x 钉卡：已有卡包页签会被复用，复用时不会重跑 init → 不触发 updateCards。
+                           稍等一下看钉卡有没有被消费，没消费就刷新那个页签，让钩子重新跑一遍。
+                           3.9.0 V2 强化会话的 tab data 带 cardIDs，不同词不会复用；且没有 pin，
+                           hasPin() 为 false，这里什么都不会做。 */
+                        options.afterOpen = (model) => {
+                            setTimeout(() => {
+                                if (this.sync && typeof this.sync.hasPin === "function" && this.sync.hasPin()
+                                    && model && typeof model.update === "function") {
+                                    model.update();
+                                }
+                            }, 800);
+                        };
+                        return openTab(options);
+                    } : undefined,
                 });
-                this.flashHandler = (detail) => {
-                    this.sync.handleEvent(detail);
+                /* 思源的 EventBus.emit(type, detail) 派发的是 CustomEvent：
+                   listener 拿到的是事件对象，载荷在 event.detail（plugin/EventBusCore.ts）。
+                   直接把事件对象交给 handleEvent 会让 rating / cardID 全部读不到，评分白做。
+                   少数测试桩或旧路径可能直接传 detail，这里两种都兼容。 */
+                this.flashHandler = (event) => {
+                    const detail = event && event.detail !== undefined ? event.detail : event;
+                    return this.sync.handleEvent(detail);
                 };
                 if (this.eventBus && typeof this.eventBus.on === "function") {
                     this.eventBus.on("click-flashcard-action", this.flashHandler);
+                    this.eventBus.on("flashcard-review-rating-submitted", this.flashHandler);
                 }
         
                 this.addDock({
@@ -3007,6 +3075,28 @@
                 });
             }
         
+            /**
+             * 思源在打开 / 刷新闪卡复习前调用（Plugin.updateCards 钩子）。
+             *
+             * 平时原样返回 —— 词林不改用户的复习队列。只有「刚从单词树点了复习这张卡」时才动：
+             * 把目标卡顶到第一位（已到期就挪到队首；没到期就注入队首并让 sync 拦下这次评分，
+             * 不写回闪卡）。pin 是一次性的，钉完这张之后的队列照常。
+             */
+            async updateCards(cardsData) {
+                if (!this.sync || typeof this.sync.takePin !== "function") {
+                    return cardsData;
+                }
+                const pin = this.sync.takePin();
+                if (!pin) {
+                    return cardsData;
+                }
+                const r = applyPin(cardsData, pin);
+                if (r.selfTest) {
+                    this.sync.armSelfTest(pin.cardID);
+                }
+                return r.cardsData;
+            }
+        
             /** 布局就绪后再读数据：面板可能已经挂上并渲染过默认值，这里补一次重绘。 */
             async onLayoutReady() {
                 try {
@@ -3035,7 +3125,11 @@
             onunload() {
                 if (this.eventBus && this.flashHandler && typeof this.eventBus.off === "function") {
                     this.eventBus.off("click-flashcard-action", this.flashHandler);
+                    this.eventBus.off("flashcard-review-rating-submitted", this.flashHandler);
                     this.flashHandler = null;
+                }
+                if (this.sync && typeof this.sync.destroy === "function") {
+                    this.sync.destroy();
                 }
                 if (this.watcher) {
                     this.watcher.destroy();
@@ -3091,6 +3185,13 @@
         
         /* 动画用的 SVG 小工具。纯装饰，不参与任何逻辑；测试桩里 createElementNS 会回落到假元素。 */
         const SVG_NS = "http://www.w3.org/2000/svg";
+        /**
+         * 林分视图顶部的天空带高度（像素）。
+         * 整片林子下移这么多、带内不放树：悬停的单词提示固定浮在左上角，落在天空里，
+         * 再也不会盖住靠近上边缘的树苗；带内画天空与远山（白天），不再是一片空白。
+         * 昼夜切换以后按显示时间选主题（stand.js 的 SKY_THEMES），这里只管高度。
+         */
+        const SKY_H = 72;
         const svgEl = (tag, attrs, kids) => {
             const e = document.createElementNS(SVG_NS, tag);
             if (attrs) {
@@ -3406,6 +3507,8 @@
                 const model = buildStand(list, {
                     width: size.width,
                     height: size.height,
+                    /* 天空带：带内不放树，悬停提示落在这里；背景画天空 + 远山 */
+                    sky: SKY_H,
                     autoPage: s.autoPage !== false,
                     pageSize: +s.pageSize || 0,
                     page,
@@ -3417,7 +3520,19 @@
                 lastModel = model;
                 page = model.paging.page;
         
-                canvas.replaceChildren(core.buildSVG(model, {merge: true}));
+                const svg = core.buildSVG(model, {merge: true});
+                /* 天空带插到最前面当背景：地面与树都画在它上面，远景树冠自然压在山前 */
+                if (model.sky && model.sky.length) {
+                    const skyG = svgEl("g", {"class": "wf-sky"}, model.sky.map((p) => {
+                        const attrs = {d: p.d, fill: p.f};
+                        if (p.o !== undefined && p.o < 1) {
+                            attrs.opacity = String(p.o);
+                        }
+                        return svgEl("path", attrs);
+                    }));
+                    svg.insertBefore(skyG, svg.firstChild || null);
+                }
+                canvas.replaceChildren(svg);
         
                 /* 热区：按树冠包围盒；model.trees 已按 y 排序，所以近处的热区自然压在上层 */
                 const frag = document.createDocumentFragment();
@@ -3707,12 +3822,16 @@
                        次数来自每一次闪卡评分（含 again/hard），每卡每天最多攒 3 次、最多囤 9 次；
                        一天可浇多次，但每卡每天最多浇 3 次；评分同时按掌握度调本阶段门槛。 */
                     const canWater = own && !grow.mature && grow.canWater > 0 && !!flashcard;
+                    /* 没有次数时，这个按钮就是「去复习这张卡」的入口：
+                       打开思源原生闪卡复习，第一张就是这棵树对应的卡（钉卡，见 sync.reviewCard）。 */
+                    const noBank = own && !grow.mature && grow.waterLeftToday > 0 && grow.bank <= 0
+                        && !!flashcard && typeof flashcard.reviewCard === "function";
                     const waterLabel = grow.mature ? "已成材"
                         : (grow.waterLeftToday <= 0 ? "浇水（今日已满）"
-                            : (grow.bank > 0 ? "浇水（今日可浇 " + grow.canWater + " 次）" : "浇水（暂无次数）"));
+                            : (grow.bank > 0 ? "浇水（今日可浇 " + grow.canWater + " 次）" : "没水了 · 复习这张卡"));
                     const water = h("button", "wf-btn wf-btn--primary", waterLabel);
                     water.type = "button";
-                    water.disabled = !canWater;
+                    water.disabled = !(canWater || noBank);
                     water.title = !own
                         ? "示例词表没有对应闪卡 —— 先种下自己的词"
                         : (grow.mature
@@ -3722,9 +3841,32 @@
                                 : (grow.bank > 0
                                     ? "消耗一次浇水次数给这棵树浇水；每天最多浇 " + grow.dailyWaterMax
                                       + " 次，次数在思源闪卡每次复习后获得（每天最多攒 " + grow.dailyBankMax + " 次）"
-                                    : "没有可浇水次数 —— 先去思源闪卡复习，复习一次就攒一次（每天最多攒 "
-                                      + grow.dailyBankMax + " 次）")));
+                                    : "没有可浇水次数 —— 点这里打开思源闪卡复习，第一张就是这棵树对应的卡；"
+                                      + "评一次就攒一次（每天最多攒 " + grow.dailyBankMax + " 次）")));
+                    /* 钉卡入口：打开原生复习并把这棵树对应的卡顶到第一位；失败时按原因给提示。 */
+                    const reviewThisCard = () => {
+                        if (!flashcard || typeof flashcard.reviewCard !== "function") {
+                            showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");
+                            return;
+                        }
+                        Promise.resolve(flashcard.reviewCard(card.id)).then((r) => {
+                            if (r && r.ok) {
+                                return;
+                            }
+                            const tip = !r ? "打开闪卡复习失败"
+                                : (r.reason === "off" ? "还没接入闪卡"
+                                    : (r.reason === "nocard" ? "这张词卡还没做成闪卡 —— 稍等自动制卡后再试"
+                                        : (r.reason === "deck" ? "还没建好词林卡包"
+                                            : (r.reason === "noopen" ? "请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习"
+                                                : (r.message || "打开闪卡复习失败")))));
+                            showMessage(tip, 5000, "info");
+                        }).catch((e) => showMessage("打开闪卡复习失败：" + e.message, 6000, "error"));
+                    };
                     water.addEventListener("click", () => {
+                        if (!canWater && noBank) {
+                            reviewThisCard();
+                            return;
+                        }
                         /* sync 默认会先重绘（onProjection）再播动画（flashFx），顺序已保证。 */
                         const r = flashcard && flashcard.useWater(card.id);
                         if (!r || !r.counted) {
@@ -3741,16 +3883,19 @@
                     });
                     actions.appendChild(water);
         
-                    /* 去闪卡复习：攒浇水次数的入口（任何评分都 +1 次，每卡每天最多攒 3 次）。 */
-                    const go = h("button", "wf-btn", "去闪卡复习攒次数");
+                    /* 复习整个词林卡包：按到期队列走，不钉卡（想只复习某棵树就用上面的按钮）。 */
+                    const go = h("button", "wf-btn", "复习全部闪卡");
                     go.type = "button";
                     go.disabled = !own;
                     go.title = own
-                        ? "打开思源闪卡复习；每复习一次攒一次浇水次数（每卡每天最多 " + grow.dailyBankMax
-                          + " 次、最多囤 " + grow.bankCap + " 次），每天最多浇 " + grow.dailyWaterMax
-                          + " 次。简单/良好让树更省水，困难/重试让它更渴、需要更多复习"
+                        ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数（每卡每天最多 "
+                          + grow.dailyBankMax + " 次、最多囤 " + grow.bankCap + " 次），每天最多浇 "
+                          + grow.dailyWaterMax + " 次。简单/良好让树更省水，困难/重试让它更渴、需要更多复习"
                         : "示例词表没有对应闪卡 —— 先种下自己的词";
                     go.addEventListener("click", () => {
+                        if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {
+                            return;
+                        }
                         const bar = (typeof document !== "undefined" && document.getElementById)
                             ? document.getElementById("barRiffCard") : null;
                         if (bar && typeof bar.click === "function") {
@@ -5480,6 +5625,131 @@
         };
     };
 
+    /* ==================== src/pin.js ==================== */
+    __mods["pin.js"] = function (module, exports, require) {
+        /**
+         * 钉卡：把「这棵树对应的闪卡」顶到思源原生复习队列的第一位。
+         *
+         * 背景（用户 2026-12-16 定）：从单词树详情页去复习时，闪卡是随机抽到期卡的，
+         * 未必抽得到想学的那个词。思源留了两个口子：
+         *   · 插件 API `openTab({card: {type: "all", id: 卡包ID}})` 打开原生复习页签；
+         *   · 插件可重写 `Plugin.updateCards(cardsData)`，在渲染前改写这一轮队列
+         *     （app/src/card/openCard.ts、newCardTab.ts 每次渲染前都会调用）。
+         * 所以「第一张就是这棵树的卡」= 把目标卡放到 `cardsData.cards[0]`。
+         *
+         * 两种情况：
+         *   · 目标卡**已到期** → 只把它挪到队首，其余原样；评分照常写回闪卡（本来就是该复习的卡）。
+         *   · 目标卡**没到期** → 它不在到期队列里，只能注入队首；这次评分**不写回闪卡**
+         *     （由 sync.js 的自测拦截短路 `/api/riff/reviewRiffCard`），只影响词林自己。
+         *
+         * 纯函数：不碰网络 / DOM / 插件状态，Node 里能直接测。
+         */
+        
+        /** 注入卡在评分按钮上显示的「下次间隔」文案（自测不改动闪卡调度，没有真实间隔）。 */
+        const SELF_TEST_DUE = "自测";
+        
+        /** 钉卡有效期：点完按钮到页签渲染之间的窗口，过期作废（避免误钉到别的复习会话）。 */
+        const PIN_TTL_MS = 60000;
+        
+        /** 毫秒时间戳：接受 RFC3339 字符串 / 数字，无效返回 0。 */
+        const msOf = (v) => {
+            if (typeof v === "number") {
+                return Number.isFinite(v) && v > 0 ? v : 0;
+            }
+            const t = Date.parse(String(v || ""));
+            return Number.isFinite(t) ? t : 0;
+        };
+        
+        /**
+         * `/api/riff/getRiffCards` 返回的块 → 钉卡需要的卡片信息。
+         * 没有 `riffCardID` = 这块在这个卡包里没制卡，返回 null。
+         */
+        const deckCardOf = (block) => {
+            if (!block || typeof block !== "object" || !block.riffCardID) {
+                return null;
+            }
+            const rc = block.riffCard || {};
+            return {
+                blockID: block.id || "",
+                cardID: block.riffCardID,
+                state: Number(rc.state) || 0,
+                reps: Math.max(0, Number(rc.reps) || 0),
+                lapses: Math.max(0, Number(rc.lapses) || 0),
+                lastReview: msOf(rc.lastReview),
+                due: rc.due || "",
+            };
+        };
+        
+        /** 在一页卡包结果里找某个块的卡。 */
+        const findDeckCard = (blocks, blockID) => {
+            const list = Array.isArray(blocks) ? blocks : [];
+            for (let i = 0; i < list.length; i++) {
+                const info = deckCardOf(list[i]);
+                if (info && info.blockID === blockID) {
+                    return info;
+                }
+            }
+            return null;
+        };
+        
+        /**
+         * 注入用的卡片对象（思源前端 `ICard` 的形状）。
+         *
+         * `state` 一律填 0（新卡）：原生界面在 `state !== 0` 时会多一个「重置」菜单项，
+         * 那会真的调用 `/api/riff/resetRiffCards` 改动闪卡 —— 自测卡不该有这个入口。
+         * `nextDues` 必须给全 0..4：原生界面显示评分按钮时直接读 `nextDues[btnIndex - 1]`。
+         */
+        const buildPinCard = (deckID, info) => {
+            const nextDues = {};
+            for (let i = 0; i <= 4; i++) {
+                nextDues[i] = SELF_TEST_DUE;
+            }
+            return {
+                deckID,
+                cardID: info.cardID,
+                blockID: info.blockID,
+                nextDues,
+                lapses: info.lapses,
+                lastReview: info.lastReview,
+                reps: info.reps,
+                state: 0,
+            };
+        };
+        
+        /**
+         * 把钉卡应用到这一轮队列上。**原地改** `cardsData` 并把它原样返回。
+         *
+         * @returns {{cardsData: object, mode: "none"|"reorder"|"inject", selfTest: boolean}}
+         *   mode=reorder 表示目标卡本来就在到期队列里（已到期）；mode=inject 表示没到期、注入了队首，
+         *   此时 selfTest=true，调用方必须拦下这次评分，不让它写回闪卡。
+         */
+        const applyPin = (cardsData, pin) => {
+            if (!cardsData || !Array.isArray(cardsData.cards) || !pin || !pin.cardID) {
+                return {cardsData, mode: "none", selfTest: false};
+            }
+            const cards = cardsData.cards;
+            const at = cards.findIndex((c) => c && (c.cardID === pin.cardID || (pin.blockID && c.blockID === pin.blockID)));
+            if (at === 0) {
+                return {cardsData, mode: "reorder", selfTest: false};
+            }
+            if (at > 0) {
+                const [card] = cards.splice(at, 1);
+                cards.unshift(card);
+                return {cardsData, mode: "reorder", selfTest: false};
+            }
+            if (!pin.card) {
+                return {cardsData, mode: "none", selfTest: false};
+            }
+            cards.unshift(pin.card);
+            /* 计数只影响这一轮界面上的「x / y」显示，不写回任何数据。 */
+            cardsData.unreviewedCount = (cardsData.unreviewedCount | 0) + 1;
+            cardsData.unreviewedNewCardCount = (cardsData.unreviewedNewCardCount | 0) + 1;
+            return {cardsData, mode: "inject", selfTest: true};
+        };
+        
+        module.exports = {SELF_TEST_DUE, PIN_TTL_MS, deckCardOf, findDeckCard, buildPinCard, applyPin};
+    };
+
     /* ==================== src/plant.js ==================== */
     __mods["plant.js"] = function (module, exports, require) {
         /**        
@@ -6242,7 +6512,111 @@
         const {
             generateTree, layoutForest, forestMetrics,
             GROUND, mix, dstr, ellipse, clamp, r2, aerialPrims, stageName,
+            mulberry32, hashStr,
         } = core;
+        
+        /* ============================================================
+         * 天空带与远山（林分视图顶部的「留白」）
+         *
+         * 顶部留白原本是给悬停单词提示留的位置，但只有几个像素 —— 提示一弹出来就盖住第一排的树苗。
+         * 现在把它做成一条真正的天空带：整片林子下移 `sky` 像素，带内没有任何树，
+         * 提示永远落在天空里；同时把这条空白画成天空 + 远山（白天），不再是一片空。
+         *
+         * 昼夜切换**以后再加**：所有颜色都放在 SKY_THEMES 里，buildStand 收 `timeOfDay`，
+         * 届时按「显示时间」选主题即可，图元结构不用动。现在只有 day。
+         * ============================================================ */
+        const SKY_THEMES = {
+            day: {
+                /** 天顶 → 地平线的渐变两端（用色带模拟，core.buildSVG 的图元只吃纯色 fill） */
+                top: "#7fbde8",
+                bottom: "#eef6f1",
+                /** 太阳：位置按画布宽 / 天空带高的比例定，重绘不跳 */
+                sun: {f: "#fff3bd", halo: "#fffbe2", x: 0.86, y: 0.34, r: 13, haloK: 2.2, haloO: 0.6},
+                /** 云：固定三朵，避开左上角（那里是单词提示的位置） */
+                clouds: [
+                    {x: 0.44, y: 0.3, s: 1},
+                    {x: 0.66, y: 0.52, s: 0.78},
+                    {x: 0.3, y: 0.62, s: 0.66},
+                ],
+                cloud: {f: "#ffffff", o: 0.86},
+                /** 远山由远到近：越远越淡越冷、山脚越高；越近越实、略带绿。 */
+                hills: [
+                    {f: "#c3d8e6", lift: 0.66, amp: 0.3, seed: 3, step: 46},
+                    {f: "#a9c4d3", lift: 0.38, amp: 0.26, seed: 11, step: 38},
+                    {f: "#93b3a9", lift: 0.14, amp: 0.22, seed: 23, step: 30},
+                ],
+            },
+            /* night: {...} —— 以后按显示时间加在这里，结构与 day 一致即可 */
+        };
+        
+        /** 一条山脊：固定种子 + 正弦叠加，宽度方向平滑，封口到 bottomY（会被地面盖住）。 */
+        const ridgePath = (W, baseY, amp, seed, step, bottomY) => {
+            const rnd = mulberry32(hashStr("word-forest-sky-" + seed));
+            const pts = [];
+            for (let x = -step; x <= W + step; x += step) {
+                const n = Math.sin(x * 0.012 + seed) * 0.5 + Math.sin(x * 0.031 + seed * 1.7) * 0.3 + (rnd() - 0.5) * 0.35;
+                pts.push([x, baseY - amp * (0.55 + 0.45 * n)]);
+            }
+            const cmds = [["M", r2(pts[0][0]), r2(pts[0][1])]];
+            for (let i = 1; i < pts.length; i++) {
+                /* 以前一点作控制点、过两点的中点 —— 折线就成了起伏的山脊 */
+                const p0 = pts[i - 1];
+                const p1 = pts[i];
+                cmds.push(["Q", r2(p0[0]), r2(p0[1]), r2((p0[0] + p1[0]) / 2), r2((p0[1] + p1[1]) / 2)]);
+            }
+            const last = pts[pts.length - 1];
+            cmds.push(["L", r2(last[0]), r2(last[1])]);
+            cmds.push(["L", r2(last[0]), r2(bottomY)]);
+            cmds.push(["L", r2(pts[0][0]), r2(bottomY)]);
+            cmds.push(["Z"]);
+            return dstr(cmds);
+        };
+        
+        /** 一朵云 = 几个椭圆拼成的同一 path（一个 path 里多个子路径，一起 fill）。 */
+        const cloudPath = (cx, cy, s) => dstr([]
+            .concat(ellipse(cx, cy, 24 * s, 7.5 * s))
+            .concat(ellipse(cx - 11 * s, cy - 5 * s, 11 * s, 8 * s))
+            .concat(ellipse(cx + 6 * s, cy - 7 * s, 13 * s, 9.5 * s))
+            .concat(ellipse(cx + 17 * s, cy - 1 * s, 9 * s, 6 * s)));
+        
+        /**
+         * 生成天空带的图元（纯数据，渲染层照着画；每项 {k, f, o?, d}）。
+         * @param {number} W        画布宽
+         * @param {number} skyH     天空带高度（没有任何树落在这条带里）
+         * @param {number} horizon  地平线 y（地面顶边）—— 天空一直铺到这里
+         * @param {string} timeOfDay 主题名，现在只有 "day"
+         */
+        const buildSky = (W, skyH, horizon, timeOfDay) => {
+            const th = SKY_THEMES[timeOfDay] || SKY_THEMES.day;
+            const out = [];
+            /* 天空：色带自上而下由天顶过渡到地平线；每条多画 0.6px 免得露出缝 */
+            const BANDS = 14;
+            for (let i = 0; i < BANDS; i++) {
+                const y0 = horizon * i / BANDS;
+                const y1 = horizon * (i + 1) / BANDS + 0.6;
+                out.push({
+                    k: "sky", f: mix(th.top, th.bottom, i / (BANDS - 1)),
+                    d: dstr([["M", 0, r2(y0)], ["L", W, r2(y0)], ["L", W, r2(y1)], ["L", 0, r2(y1)], ["Z"]]),
+                });
+            }
+            /* 太阳：一圈淡光晕 + 本体 */
+            if (th.sun) {
+                const cx = W * th.sun.x;
+                const cy = skyH * th.sun.y;
+                out.push({k: "sun", f: th.sun.halo, o: th.sun.haloO, d: dstr(ellipse(cx, cy, th.sun.r * th.sun.haloK, th.sun.r * th.sun.haloK))});
+                out.push({k: "sun", f: th.sun.f, d: dstr(ellipse(cx, cy, th.sun.r, th.sun.r))});
+            }
+            /* 云 */
+            (th.clouds || []).forEach((c) => {
+                out.push({k: "cloud", f: th.cloud.f, o: th.cloud.o, d: cloudPath(W * c.x, skyH * c.y, c.s)});
+            });
+            /* 远山：由远到近画，最后一层离地平线最近 */
+            (th.hills || []).forEach((hl) => {
+                const baseY = horizon - skyH * hl.lift;
+                out.push({k: "hill", f: hl.f, d: ridgePath(W, baseY, skyH * hl.amp, hl.seed, hl.step, horizon + 2)});
+            });
+            return out;
+        };
         
         /**
          * 量一棵树的「尺寸」：先按 scale=1 生成一次，量出冠宽 / 冠高，布局才有依据。
@@ -6427,11 +6801,18 @@
          * @param {number}  opt.aerialK    透视强度
          * @param {boolean} opt.lod        是否按落位缩放降档（园内档抽稀叶片）
          * @param {boolean} opt.mycelium   是否画地下菌丝
+         * @param {number}  opt.sky        天空带高度（像素，默认 0 = 不启用）：整片林子下移这么多，
+         *                                 带内不放树，渲染层在这里画天空与远山，悬停的单词提示也落在这里
+         * @param {string}  opt.timeOfDay  天空主题（默认 "day"；昼夜切换以后再加，结构已留好）
          */
         const buildStand = (cards, opt) => {
             opt = opt || {};
             const W = +opt.width || 720;
             const Htarget = +opt.height || 0;
+            /* 天空带：整片林子下移这么多像素，带内不放树 —— 悬停的单词提示落在这里，不会盖住树苗。
+               0 = 不启用（旧行为：树顶贴着画布上沿），面板渲染时传 SKY_H。 */
+            const sky = Math.max(0, Math.round(+opt.sky || 0));
+            const forestH = Htarget > 0 ? Math.max(0, Htarget - sky) : 0;
             const u = W / 720;
             const trees = [];
             const labels = [];
@@ -6452,7 +6833,8 @@
             let per = (+opt.pageSize > 0) ? Math.min(+opt.pageSize, N) : N;
             let auto = null;
             if (opt.autoPage !== false && N > 0) {
-                auto = solvePageSize(sorted, W, opt);
+                /* 自动分页按「森林区」的高度求每页树数：天空带不种树，不能算进去 */
+                auto = solvePageSize(sorted, W, Object.assign({}, opt, {height: forestH}));
                 per = Math.min(N, auto.per);
             }
             per = Math.max(1, per);
@@ -6462,10 +6844,11 @@
         
             const items = itemsOf(slice);
             const L = layoutForest(items, W, {
-                aerial: opt.aerial !== false, order: "alpha", targetH: Htarget,
+                aerial: opt.aerial !== false, order: "alpha", targetH: forestH,
             });
-            const H = L.H;
-            const gy = L.gy;
+            /* 画布总高 = 森林区 + 天空带；地平线、树的落位、菌丝、热区一律跟着下移 sky */
+            const H = L.H + sky;
+            const gy = L.gy + sky;
         
             /* 地面：整片连续，只有一种颜色（方案 §4.2：土地统一一色） */
             ground.push({f: GROUND.top, d: dstr([["M", 0, gy], ["L", W, gy], ["L", W, H], ["L", 0, H], ["Z"]])});
@@ -6487,7 +6870,7 @@
                     t.prims = aerialPrims(t.prims, dp, akF);
                 }
                 trees.push(Object.assign(t, {
-                    x: it.x, y: it.y, scale: it.scale, opacity: 1,
+                    x: it.x, y: r2(it.y + sky), scale: it.scale, opacity: 1,
                     id: "f" + it.idx, row: it.row, depth: r2(dp),
                     info: {
                         cardId: it.card.id,
@@ -6545,14 +6928,18 @@
             });
         
             const model = {
-                w: W, h: H, trees, labels, hotspots: hot, ground, mycelium: myc, layout: L,
+                w: W, h: H, trees, labels, hotspots: hot, ground, mycelium: myc,
+                /* 天空带图元（天空色带 + 太阳 + 云 + 远山）；sky=0 时为空数组，渲染层直接跳过 */
+                sky: sky > 0 ? buildSky(W, sky, gy, opt.timeOfDay) : [],
+                skyH: sky,
+                layout: Object.assign({}, L, {gy, H}),
                 paging: {total: N, per, pages, page, shown: slice.length, auto},
             };
             model.metrics = forestMetrics(model);
             return model;
         };
         
-        module.exports = {buildStand, solvePageSize, itemsOf};
+        module.exports = {buildStand, solvePageSize, itemsOf, buildSky, SKY_THEMES};
     };
 
     /* ==================== src/store.js ==================== */
@@ -6721,20 +7108,29 @@
          *
          * 三件事：
          *   1. 自动制卡：确认种下 / 加载时把未绑定的词卡批量做成闪卡；
-         *   2. 冷对账：全量拉快照刷新 fc 展示数据、按 grow 重算枯萎；
-         *   3. 热联动：订阅 click-flashcard-action，攒浇水次数 / 调门槛；浇水与施肥由面板动作触发播动画。
+         *   2. 冷对账：按「词林」卡包全量拉快照刷新 fc 展示数据、按 grow 重算枯萎；
+         *   3. 热联动：3.8.x 的 click-flashcard-action / 3.9.0 的 flashcard-review-rating-submitted，
+         *      攒浇水次数 / 调门槛；浇水与施肥由面板动作触发播动画。
+         *
+         * 快照一律走 `/api/riff/getRiffCards {id: 词林卡包ID}`：**不能**用 `getRiffCardsByBlockIDs`，
+         * 内核那个接口只读内置卡包，词林的卡不在里面（详见 deckBlocks 的注释）。
+         * 3.9.0 激活 V2 后该接口由兼容层代理，返回的 riffCardID 正是 V2 的 cardID。
          *
          * 依赖全部从外部注入，Node 里可以用假 api / 假 store 直接测。
          */
         const {
-            newFc, snapshotMap, project, ratingOf,
+            newFc, snapshotMap, project, eventRatingOf,
         } = require("./flashcard.js");
         const {growOf, applyToCard, bankWater, useWater, applyFert, touch} = require("./growth.js");
+        const {findDeckCard, buildPinCard, PIN_TTL_MS} = require("./pin.js");
         
         /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */
         const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
-        /** 一次批量快照最多问多少块，避免请求体过大。 */
-        const CHUNK = 100;
+        /** 按卡包读卡时每页问多少张、最多翻多少页（词林几百张卡，一页就够，兜底防死循环）。 */
+        const DECK_PAGE_SIZE = 200;
+        const DECK_PAGE_MAX = 50;
+        /** 自测拦截只认这一个接口：评分写回闪卡调度。 */
+        const REVIEW_URL = "/api/riff/reviewRiffCard";
         
         const createSync = (ctx) => {
             const store = ctx.store;
@@ -6773,34 +7169,130 @@
                 return cardIds().filter((id) => !bound.includes(id));
             };
         
+            /* ---------- 思源版本：3.9.0 闪卡 V2 ---------- */
+        
+            /** 只在确认 V2 时缓存；没确认就每次再问一次（用户可能中途激活迁移）。 */
+            let v2 = false;
+        
+            /**
+             * 是否已切到 3.9.0 的闪卡 V2 会话。
+             *
+             * 内核 `UseFlashcardV2Compatibility` 认为 Preparing / Active / LegacyDiverged
+             * 都走 V2 兼容层；3.8.x 没有 `/api/flashcard/getMigrationStatus`，调用失败即回退旧路径。
+             * V2 下：旧 riff 接口由兼容层代理、`updateCards` 钩子与 click-flashcard-action 都不再触发，
+             * 但 `openTab({card: {reviewMode: "reinforcement", cardIDs}})` 可以直接开「只学这一张」的会话。
+             */
+            const isV2 = async () => {
+                if (v2 || typeof api.getFlashcardMigrationStatus !== "function") {
+                    return v2;
+                }
+                try {
+                    const s = await api.getFlashcardMigrationStatus();
+                    /* 内核常量是首字母大写（kernel/flashcard/migration_lifecycle.go）：
+                       Legacy / Preparing / Active / LegacyDiverged。这里归一化后再比，
+                       免得大小写或下划线写法一变就整个判定失效。 */
+                    const state = String((s && s.state) || "").toLowerCase().replace(/[^a-z]/g, "");
+                    v2 = state === "active" || state === "preparing" || state === "legacydiverged";
+                } catch (e) {
+                    /* 3.8.x 没有这个接口，或内核还在启动：不缓存，下次再问一次。 */
+                }
+                return v2;
+            };
+        
+            /* ---------- 读卡包：快照与钉卡的唯一数据源 ---------- */
+        
+            /**
+             * 卡包 ID：优先用配置里记的；没有就按卡包名找回来（老数据 / 卡包被重建过）。
+             * 找不到返回 ""，调用方据此当作「园里没有闪卡」。
+             */
+            const resolveDeckID = async () => {
+                const c = cfg();
+                if (!c) {
+                    return "";
+                }
+                if (c.deckID) {
+                    return c.deckID;
+                }
+                const decks = await api.getRiffDecks();
+                const list = Array.isArray(decks) ? decks : [];
+                const found = list.find((d) => d && d.name === c.deckName);
+                if (found && found.id) {
+                    c.deckID = found.id;
+                    return found.id;
+                }
+                return "";
+            };
+        
+            /**
+             * 读卡包里的卡（分页）。`stopAt` 命中就提前收工（单卡刷新 / 钉卡用）。
+             *
+             * 不能用 `/api/riff/getRiffCardsByBlockIDs`：内核那个接口只读**内置卡包**，
+             * 词林的卡在「词林」卡包里，用它永远取不到东西。
+             */
+            const deckBlocks = async (deckID, stopAt) => {
+                const out = [];
+                for (let page = 1; page <= DECK_PAGE_MAX; page++) {
+                    const data = await api.getRiffCards(deckID, page, DECK_PAGE_SIZE);
+                    const blocks = (data && data.blocks) || [];
+                    out.push.apply(out, blocks);
+                    if (stopAt && findDeckCard(blocks, stopAt)) {
+                        break;
+                    }
+                    const pageCount = Number(data && data.pageCount) || 1;
+                    if (page >= pageCount || !blocks.length) {
+                        break;
+                    }
+                }
+                return out;
+            };
+        
+            /** 按卡包读快照 → {blockID: snapshot}。 */
+            const deckSnapshots = async (deckID, stopAt) => snapshotMap({blocks: await deckBlocks(deckID, stopAt)});
+        
             /**
              * 拉快照刷新每张卡的 fc 展示数据（reps / lapses / due / lastReview / s）。
              * **不再由 fc 驱动阶段** —— 阶段只看 grow；这里顺带按 grow 重算枯萎。
              * 没有快照（含 riffCardID 为空）= 没制卡 / 卡被删了，fc 清空但不回退成长。
+             *
+             * 读卡包失败（网络 / 卡包被删）时整轮跳过、一个字都不改：
+             * 宁可展示数据旧一点，也不能把「读失败」误判成「卡没了」把 fc 全清空。
              */
             const syncIds = async (ids, now) => {
                 const t = typeof now === "number" ? now : Date.now();
                 const result = {applied: 0, missing: [], snapshots: {}};
-                for (let i = 0; i < ids.length; i += CHUNK) {
-                    const part = ids.slice(i, i + CHUNK);
-                    const snaps = snapshotMap(await api.getRiffCardsByBlockIDs(part));
-                    Object.assign(result.snapshots, snaps);
-                    part.forEach((id) => {
-                        const card = store.data.cards[id];
-                        if (!card) {
-                            return;
-                        }
-                        const snap = snaps[id] || null;
-                        const fc = project(snap, card.fc, t);
-                        /* 只换 fc，再按 grow 重算 stage / leafTier / overdue。 */
-                        const next = applyToCard(Object.assign({}, card, {fc}), card.grow, t);
-                        store.data.cards[id] = next;
-                        result.applied++;
-                        if (!snap) {
-                            result.missing.push(id);
-                        }
-                    });
+                if (!ids.length) {
+                    if (cfg()) {
+                        cfg().lastSyncDay = day();
+                    }
+                    return result;
                 }
+                let snaps = {};
+                try {
+                    const deckID = await resolveDeckID();
+                    if (deckID) {
+                        snaps = await deckSnapshots(deckID);
+                    }
+                } catch (e) {
+                    return {applied: 0, missing: [], snapshots: {}, skipped: true, error: e.message};
+                }
+                ids.forEach((id) => {
+                    const card = store.data.cards[id];
+                    if (!card) {
+                        return;
+                    }
+                    const snap = snaps[id] || null;
+                    if (snap) {
+                        result.snapshots[id] = snap;
+                    }
+                    const fc = project(snap, card.fc, t);
+                    /* 只换 fc，再按 grow 重算 stage / leafTier / overdue。 */
+                    const next = applyToCard(Object.assign({}, card, {fc}), card.grow, t);
+                    store.data.cards[id] = next;
+                    result.applied++;
+                    if (!snap) {
+                        result.missing.push(id);
+                    }
+                });
                 if (cfg()) {
                     cfg().lastSyncDay = day();
                 }
@@ -6819,14 +7311,25 @@
                 return result;
             };
         
-            /** 只刷一张卡的 fc 展示数据，返回卡本身；不落盘，由调用方决定。 */
+            /**
+             * 只刷一张卡的 fc 展示数据，返回卡本身；不落盘，由调用方决定。
+             * 读卡包失败时原样返回这张卡 —— 攒次数 / 调门槛不能因为读快照失败就不给。
+             */
             const syncOne = async (id, now) => {
                 const card = store.data.cards[id];
                 if (!card) {
                     return null;
                 }
                 const t = typeof now === "number" ? now : Date.now();
-                const snaps = snapshotMap(await api.getRiffCardsByBlockIDs([id]));
+                let snaps = {};
+                try {
+                    const deckID = await resolveDeckID();
+                    if (deckID) {
+                        snaps = await deckSnapshots(deckID, id);
+                    }
+                } catch (e) {
+                    return card;
+                }
                 const fc = project(snaps[id] || null, card.fc, t);
                 return applyToCard(Object.assign({}, card, {fc}), card.grow, t);
             };
@@ -6856,7 +7359,7 @@
                 let deckID = cfg().deckID;
                 if (!deckID) {
                     const decks = await api.getRiffDecks();
-                    const found = (decks || []).find((d) => d.name === cfg().deckName);
+                    const found = (Array.isArray(decks) ? decks : []).find((d) => d && d.name === cfg().deckName);
                     if (found) {
                         deckID = found.id;
                     } else {
@@ -6891,20 +7394,64 @@
             };
         
             /**
-             * click-flashcard-action 事件处理器。
+             * 评分事件 → 词卡 ID（= 词卡文档块 ID）。
+             *
+             * 3.8.x 直接给 `card.blockID`；3.9.0 V2 给的是 `cardID`（卡实体 ID，哈希），
+             * `sourceID` 也不是块 ID（是 LegacyQuickSourceID(blockID)）。唯一可靠映射是
+             * 按卡包拉一次快照，用 `riffCardID` 反查 `id`：V2 兼容层下 riffCardID 就是 cardID。
+             */
+            const blockOfEvent = async (detail) => {
+                const legacy = detail.card && detail.card.blockID;
+                if (legacy && store.data.cards[legacy]) {
+                    return legacy;
+                }
+                const cid = detail.cardID || (detail.card && detail.card.cardID);
+                if (!cid) {
+                    return legacy || "";
+                }
+                if (store.data.cards[cid]) {
+                    return cid;
+                }
+                try {
+                    const deckID = await resolveDeckID();
+                    if (!deckID) {
+                        return "";
+                    }
+                    const blocks = await deckBlocks(deckID);
+                    const hit = blocks.find((b) => b && b.riffCardID === cid);
+                    return (hit && hit.id) || "";
+                } catch (e) {
+                    return "";
+                }
+            };
+        
+            /**
+             * 评分事件处理器（3.8.x click-flashcard-action / 3.9.0 flashcard-review-rating-submitted）。
              * 任何一次评分（again/hard/good/easy）都攒一次浇水次数，同时按掌握度调本阶段门槛；
-             * 翻面 / 跳过（ratingOf 返回 null）不碰这棵树。
+             * 翻面 / 跳过（eventRatingOf 返回 null）不碰这棵树。
              * 真正的浇水由 useWater() 在用户点按钮时执行。快照只刷新 fc 展示数据。
              */
             const handleEvent = (detail) => {
                 if (!isOn() || !detail) {
                     return Promise.resolve(null);
                 }
-                const rating = ratingOf(detail.type);
-                const id = detail.card && detail.card.blockID;
-                if (!rating || !id || !store.data.cards[id]) {
+                const rating = eventRatingOf(detail);
+                if (!rating) {
                     return Promise.resolve(null);
                 }
+                return blockOfEvent(detail).then((id) => {
+                    if (!id || !store.data.cards[id]) {
+                        return null;
+                    }
+                    return bankFor(id, rating);
+                }).catch((e) => {
+                    showMessage("闪卡联动失败：" + e.message, 6000, "error");
+                    return null;
+                });
+            };
+        
+            /** 攒一次次数 + 调门槛，写回并重绘；抽出来给两代事件共用。 */
+            const bankFor = (id, rating) => {
                 const now = Date.now();
                 return syncOne(id, now).then((fresh) => {
                     if (!fresh) {
@@ -6924,9 +7471,6 @@
                         reason: outcome.reason,
                         card: outcome.card,
                     }));
-                }).catch((e) => {
-                    showMessage("闪卡联动失败：" + e.message, 6000, "error");
-                    return null;
                 });
             };
         
@@ -7007,7 +7551,181 @@
                 };
             };
         
-            return {isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent, useWater: useWaterFor, recordQuiz, addLedger, cardIds};
+            /* ---------- 钉卡：从单词树直接复习「这棵树对应的卡」 ---------- */
+        
+            /** 待钉的卡（点完按钮到页签渲染之间有效）；takePin() 一次性取走。 */
+            let pin = null;
+            /** 自测拦截：{cardID, expiresAt}，命中一次即失效。 */
+            let selfTest = null;
+            let origFetch = null;
+            const g = typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : null);
+        
+            /** 假的成功响应：让原生界面以为评分已落库，从而翻到下一张并照常广播事件。 */
+            const fakeOK = () => {
+                const body = {code: 0, msg: "", data: null};
+                return {
+                    ok: true,
+                    status: 200,
+                    statusText: "OK",
+                    headers: {get: (k) => (String(k).toLowerCase() === "content-type" ? "application/json" : null)},
+                    json: () => Promise.resolve(body),
+                    text: () => Promise.resolve(JSON.stringify(body)),
+                };
+            };
+        
+            /**
+             * 只拦一张卡：没到期的卡被钉进队列后，这次评分**不写回闪卡**（不改 FSRS 调度、
+             * 不动复习队列），只让词林自己记账（攒浇水次数 / 调需水量）。
+             * 其余请求一律原样透传。
+             */
+            const installGuard = () => {
+                if (!g || typeof g.fetch !== "function" || origFetch) {
+                    return;
+                }
+                origFetch = g.fetch;
+                g.fetch = function (input, init) {
+                    const armed = selfTest;
+                    if (armed && Date.now() <= armed.expiresAt) {
+                        const url = typeof input === "string" ? input : ((input && (input.url || input.href)) || "");
+                        if (url.indexOf(REVIEW_URL) >= 0 && init && typeof init.body === "string") {
+                            let body = null;
+                            try {
+                                body = JSON.parse(init.body);
+                            } catch (e) {
+                                body = null;
+                            }
+                            if (body && body.cardID === armed.cardID) {
+                                selfTest = null;
+                                return Promise.resolve(fakeOK());
+                            }
+                        }
+                    }
+                    return origFetch.apply(this, arguments);
+                };
+            };
+        
+            /** 武装自测拦截：这一张卡的评分请求本地短路。 */
+            const armSelfTest = (cardID) => {
+                if (!cardID) {
+                    return false;
+                }
+                installGuard();
+                selfTest = {cardID, expiresAt: Date.now() + PIN_TTL_MS * 2};
+                return true;
+            };
+        
+            /** 取走待钉的卡（一次性；过期作废，避免误钉到别的复习会话）。 */
+            const takePin = () => {
+                const p = pin;
+                pin = null;
+                if (!p || Date.now() > p.expiresAt) {
+                    return null;
+                }
+                return p;
+            };
+        
+            /** 还有没有等着被钉的卡（不消费）；判断页签是否需要主动刷新。 */
+            const hasPin = () => !!(pin && Date.now() <= pin.expiresAt);
+        
+            /** 按卡包分页找某个块的卡（拿 riffCardID）。 */
+            const deckCard = async (deckID, blockID) => findDeckCard(await deckBlocks(deckID, blockID), blockID);
+        
+            /**
+             * 从单词树直接复习这张卡。两条路径：
+             *
+             * · **3.9.0 V2（强化复习）**：`openTab({card: {reviewMode: "reinforcement", cardIDs: [cardID]}})`。
+             *   内核 `StartStudySession` 用 cardIDs 构造 `cardID in [...]` 查询，队列就这一张卡；
+             *   reinforcement 跳过 `limitStudyQueueByPreset`（今天的排期预设额度），前端还会带
+             *   `reinforcementLimit: 500` 覆盖新旧卡限额；`ReviewCard` 在强化模式下**不改正常调度**
+             *   （只记练习事件）—— 正好就是「只学这一个词、不打乱闪卡计划、不受额度拦截」。
+             *   不需要 updateCards / pin / 自测拦截。
+             * · **3.8.x（钉卡）**：记下 pin → 打开卡包页签 → updateCards 把目标卡顶到队首。
+             *
+             * @returns {Promise<{ok: boolean, reason?: string, cardID?: string, deckID?: string, mode?: string}>}
+             */
+            const reviewCard = async (id) => {
+                if (!isOn()) {
+                    return {ok: false, reason: "off"};
+                }
+                if (!store.data.cards[id]) {
+                    return {ok: false, reason: "missing"};
+                }
+                if (typeof ctx.openTab !== "function") {
+                    return {ok: false, reason: "noopen"};
+                }
+                try {
+                    await ensureBound({notify: false});
+                    const deckID = await resolveDeckID();
+                    if (!deckID) {
+                        return {ok: false, reason: "deck"};
+                    }
+                    let info = await deckCard(deckID, id);
+                    if (!info) {
+                        /* boundIds 说制过卡、但卡包里找不到（卡被删 / 卡包重建）→ 补制一次再找。
+                           addRiffCards 在内核里是幂等的：一个块在一个卡包里只能有一张卡。 */
+                        await api.addRiffCards(deckID, [id]);
+                        info = await deckCard(deckID, id);
+                    }
+                    if (!info) {
+                        return {ok: false, reason: "nocard"};
+                    }
+                    const deckName = cfg().deckName;
+                    if (await isV2()) {
+                        ctx.openTab({
+                            card: {
+                                type: "all",
+                                id: deckID,
+                                title: deckName,
+                                reviewMode: "reinforcement",
+                                cardIDs: [info.cardID],
+                            },
+                        });
+                        return {ok: true, mode: "reinforcement", cardID: info.cardID, deckID};
+                    }
+                    pin = {
+                        cardID: info.cardID,
+                        blockID: id,
+                        deckID,
+                        card: buildPinCard(deckID, info),
+                        expiresAt: Date.now() + PIN_TTL_MS,
+                    };
+                    ctx.openTab({card: {type: "all", id: deckID, title: deckName}});
+                    return {ok: true, mode: "pin", cardID: info.cardID, deckID};
+                } catch (e) {
+                    pin = null;
+                    showMessage("打开闪卡复习失败：" + e.message, 6000, "error");
+                    return {ok: false, reason: "error", message: e.message};
+                }
+            };
+        
+            /** 打开词林卡包的原生复习（不钉卡，按到期队列复习）。 */
+            const openDeck = () => {
+                if (!isOn() || typeof ctx.openTab !== "function") {
+                    return false;
+                }
+                const deckID = cfg().deckID;
+                if (!deckID) {
+                    return false;
+                }
+                ctx.openTab({card: {type: "all", id: deckID, title: cfg().deckName}});
+                return true;
+            };
+        
+            /** 卸载时还原：把 fetch 还回去、清掉钉卡与自测状态。 */
+            const destroy = () => {
+                if (origFetch && g) {
+                    g.fetch = origFetch;
+                    origFetch = null;
+                }
+                selfTest = null;
+                pin = null;
+            };
+        
+            return {
+                isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent,
+                useWater: useWaterFor, recordQuiz, addLedger, cardIds,
+                reviewCard, openDeck, takePin, hasPin, armSelfTest, destroy,
+            };
         };
         
         module.exports = {createSync, DOC_ID_RE};

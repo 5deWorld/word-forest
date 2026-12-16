@@ -42,7 +42,10 @@ const parseTime = (v) => {
         return Number.isFinite(v) && v > 0 ? v : 0;
     }
     const t = Date.parse(String(v));
-    return Number.isFinite(t) ? t : 0;
+    /* 内核对「从没复习过」的卡不会把 lastReview 置空，而是序列化成零时间
+       （0001-01-01T00:00:00Z）—— 解析出来是个负数。必须当成 0，
+       否则 due − lastReview 会算出天文数字的间隔，把树直接顶成成材。 */
+    return Number.isFinite(t) && t > 0 ? t : 0;
 };
 
 /** 阶段 / 叶量只由 S 决定，阈值与原方案一致。 */
@@ -78,8 +81,8 @@ const leafTierOf = (s) => {
 };
 
 /**
- * getRiffCardsByBlockIDs 返回的单个块 → 归一化快照。
- * riffCardID 为空表示这块没制卡，返回 null（调用方据此退回发芽并提示）。
+ * `/api/riff/getRiffCards`（按卡包列卡）返回的单个块 → 归一化快照。
+ * riffCardID 为空表示这块在这个卡包里没制卡，返回 null（调用方据此退回发芽并提示）。
  */
 const snapshotOf = (block) => {
     if (!block || typeof block !== "object") {
@@ -179,6 +182,23 @@ const applyToCard = (card, fc, nowMs) => Object.assign({}, card, {
 const RATING_BY_TYPE = {"1": "again", "2": "hard", "3": "good", "4": "easy"};
 const ratingOf = (type) => RATING_BY_TYPE[String(type)] || null;
 
+/**
+ * 评分事件 → 评分名，兼容两代思源：
+ *   · 3.8.x `click-flashcard-action`：{type: "1".."4", card: {blockID}}
+ *   · 3.9.0 `flashcard-review-rating-submitted`：{rating: "again"/"hard"/"good"/"easy", cardID}
+ * 翻面 / 跳过等非评分事件返回 null。
+ */
+const RATING_NAMES = {again: 1, hard: 1, good: 1, easy: 1};
+const eventRatingOf = (detail) => {
+    if (!detail || typeof detail !== "object") {
+        return null;
+    }
+    if (typeof detail.rating === "string" && RATING_NAMES[detail.rating]) {
+        return detail.rating;
+    }
+    return ratingOf(detail.type);
+};
+
 /** stage / leafTier 是否有升档（施肥判定必须用回查后的新投影比旧投影）。 */
 const isUpgrade = (before, after) => {
     const b = before || newFc();
@@ -216,6 +236,7 @@ module.exports = {
     applyToCard,
     overdueOf,
     ratingOf,
+    eventRatingOf,
     isUpgrade,
     actionOf,
 };

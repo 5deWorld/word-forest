@@ -145,6 +145,25 @@ check("applyToCard 让 fc 与 stage / leafTier / overdue 同步，且不改入�
     eq([card.stage, card.leafTier, card.overdue], ["发芽", "zero", 0], "入参未被改动");
 });
 
+check("内核零时间 lastReview（从没复习过）不会被当成超长间隔", () => {
+    eq(F.parseTime("0001-01-01T00:00:00Z"), 0, "零时间当 0");
+    eq(F.parseTime(LR), LRMS, "正常时间照常解析");
+    const never = snap(10, {lastReview: "0001-01-01T00:00:00Z", lastReviewMs: 0});
+    const fc = F.project(never, null, LRMS);
+    eq([fc.s, fc.stage, fc.leafTier], [0, "发芽", "zero"], "没复习过就不成长");
+});
+
+check("eventRatingOf 兼容两代思源的评分事件", () => {
+    eq(F.eventRatingOf({type: "3", card: {blockID: "b1"}}), "good", "3.8.x type");
+    eq(F.eventRatingOf({rating: "again", cardID: "c1"}), "again", "3.9.0 V2 rating");
+    eq(F.eventRatingOf({rating: "easy", cardID: "c1"}), "easy", "3.9.0 easy");
+    eq(F.eventRatingOf({rating: "hard", cardID: "c1"}), "hard", "3.9.0 hard");
+    eq(F.eventRatingOf({rating: "unknown", cardID: "c1"}), null, "未知评分名不算");
+    eq(F.eventRatingOf({cardID: "c1", sessionID: "s1"}), null, "V2 非评分事件不算");
+    eq(F.eventRatingOf({type: "-1"}), null, "翻面 / 跳过不算");
+    eq(F.eventRatingOf(null), null, "空载荷");
+});
+
 console.log("闪卡投影：" + pass + " 项通过，" + fails.length + " 项失败");
 if (fails.length) {
     fails.forEach((f) => console.error("  ✗ " + f));

@@ -359,6 +359,51 @@ check("词卡改动只影响那棵树（种子固定）", () => {
         "改动的树应该变化");
 });
 
+/* ---------- 天空带（顶部留白改成的背景） ---------- */
+
+check("天空带：带内不放树，林子整体下移，提示永远落在天空里", () => {
+    const m = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72}));
+    assert(m.skyH === 72, "skyH 应为 72，实际 " + m.skyH);
+    assert(m.h === 600, "画布总高应保持 600，实际 " + m.h);
+    assert(m.sky.length > 0, "应生成天空图元");
+    const tops = m.trees.map((t) => t.y + t.bounds.minY * t.scale);
+    const minTop = Math.min(...tops);
+    assert(minTop >= 72, "树冠最高点不应进入天空带，实际 y=" + minTop.toFixed(1));
+    const hotTop = Math.min(...m.hotspots.map((h) => h.y));
+    assert(hotTop >= 72, "热区不应进入天空带，实际 y=" + hotTop.toFixed(1));
+});
+
+check("天空带：图元只有 sky / sun / cloud / hill 四类，且都带 d 与 fill", () => {
+    const m = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72}));
+    const kinds = new Set(m.sky.map((p) => p.k));
+    [...kinds].forEach((k) => assert(["sky", "sun", "cloud", "hill"].includes(k), "未知图元类型 " + k));
+    assert(kinds.has("sky") && kinds.has("hill"), "至少要有天空与远山");
+    m.sky.forEach((p) => {
+        assert(typeof p.d === "string" && p.d.length > 0, p.k + " 缺 path 数据");
+        assert(typeof p.f === "string" && /^#[0-9a-f]{6}$/i.test(p.f), p.k + " 的 fill 应为纯色 hex，实际 " + p.f);
+    });
+});
+
+check("天空带：同一份输入两次生成完全一致（种子固定，重绘不跳）", () => {
+    const a = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72}));
+    const b = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72}));
+    assert(JSON.stringify(a.sky) === JSON.stringify(b.sky), "天空图元应完全一致");
+});
+
+check("天空带：不传 sky 时完全向后兼容（无天空、画布高度不变）", () => {
+    const m = buildStand(cards, Object.assign({}, base, {height: 600}));
+    assert(m.skyH === 0, "skyH 应为 0");
+    assert(Array.isArray(m.sky) && m.sky.length === 0, "不应生成天空图元");
+    const noH = buildStand(cards, base);
+    assert(noH.sky.length === 0, "不传 height 也不应有天空");
+});
+
+check("天空带：未知主题回退到白天（昼夜以后再加，结构不变）", () => {
+    const day = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72, timeOfDay: "day"}));
+    const unknown = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72, timeOfDay: "dusk"}));
+    assert(JSON.stringify(day.sky) === JSON.stringify(unknown.sky), "未知主题应回退到 day");
+});
+
 /* ---------- 汇总 ---------- */
 console.log("林分视图：" + pass + " 项通过，" + fails.length + " 项失败");
 if (fails.length) {

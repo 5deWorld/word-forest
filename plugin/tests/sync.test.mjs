@@ -51,20 +51,20 @@ const DAY = 86400000;
 const NOW = Date.now();
 const iso = (ms) => new Date(ms).toISOString();
 
-/** 造一份 getRiffCardsByBlockIDs 的返回：intervalDays 天后到期。 */
+/** 造一份卡包里的块（getRiffCards 的返回项）：intervalDays 天后到期。 */
 const block = (intervalDays, over) => {
     const o = over || {};
     const lastMs = o.lastReviewMs === undefined ? NOW - DAY : o.lastReviewMs;
     const dueMs = o.dueMs === undefined ? lastMs + intervalDays * DAY : o.dueMs;
     return {
-        id: ID,
+        id: o.id === undefined ? ID : o.id,
         riffCardID: o.cardID === undefined ? "card1" : o.cardID,
         riffCard: {
             due: iso(dueMs),
             reps: o.reps === undefined ? 1 : o.reps,
             lapses: o.lapses === undefined ? 0 : o.lapses,
-            state: 2,
-            lastReview: iso(lastMs),
+            state: o.state === undefined ? 2 : o.state,
+            lastReview: o.lastReview === undefined ? iso(lastMs) : o.lastReview,
         },
     };
 };
@@ -82,11 +82,15 @@ const setup = () => {
     store.data.cards[ID] = Object.assign(emptyCard("analyze", ID), {fc: newFc(), grow: newGrow()});
 
     const calls = [];
-    let snapshot = {blocks: [block(10)]};
+    /* 卡包里有哪些卡 —— 快照与钉卡共用这一个数据源（内核里就是同一个接口）。 */
+    let deckBlocks = [block(10)];
+    let decks = [];
+    let deckError = null;
+    let autoAdd = true;
     const api = {
         getRiffDecks: async () => {
             calls.push("decks");
-            return [];
+            return decks;
         },
         createRiffDeck: async (name) => {
             calls.push("create:" + name);
@@ -94,14 +98,56 @@ const setup = () => {
         },
         addRiffCards: async (deckID, ids) => {
             calls.push("add:" + deckID + ":" + ids.length);
+            if (autoAdd) {
+                const have = new Set(deckBlocks.map((b) => b.id));
+                ids.forEach((id) => {
+                    if (!have.has(id)) {
+                        deckBlocks.push(block(10, {id, cardID: "card-" + id}));
+                    }
+                });
+            }
             return {id: deckID, name: "词林", size: ids.length};
         },
-        getRiffCardsByBlockIDs: async (ids) => {
-            calls.push("snap:" + ids.join(","));
-            return snapshot;
+        /* 按卡包分页列卡：快照与钉卡都靠它。故意不提供 getRiffCardsByBlockIDs ——
+           内核那个接口只读内置卡包，词林不该再用它。 */
+        getRiffCards: async (deckID, page, pageSize) => {
+            calls.push("deckcards:" + deckID + ":" + page);
+            if (deckError) {
+                throw deckError;
+            }
+            const size = pageSize || 20;
+            const pageCount = Math.max(1, Math.ceil(deckBlocks.length / size));
+            return {
+                blocks: deckBlocks.slice((page - 1) * size, page * size),
+                total: deckBlocks.length,
+                pageCount,
+            };
         },
         setSnapshot: (s) => {
-            snapshot = s;
+            deckBlocks = (s && s.blocks) || [];
+        },
+        setDeckCards: (d) => {
+            deckBlocks = (d && d.blocks) || [];
+        },
+        setDecks: (list) => {
+            decks = list;
+        },
+        setDeckError: (e) => {
+            deckError = e;
+        },
+        setAutoAdd: (v) => {
+            autoAdd = v;
+        },
+        /* 3.8.x 没有这个接口：默认不提供；setV2 用来模拟 3.9.0 已激活 V2。 */
+        setV2: (state) => {
+            if (state === null || state === undefined) {
+                delete api.getFlashcardMigrationStatus;
+            } else {
+                api.getFlashcardMigrationStatus = async () => {
+                    calls.push("migration");
+                    return {state};
+                };
+            }
         },
     };
 
@@ -121,6 +167,9 @@ const setup = () => {
         getPanel: () => panel,
         showMessage: (msg) => fx.push(["msg", msg]),
         today: () => currentDay,
+        openTab: (opts) => {
+            calls.push("openTab:" + JSON.stringify(opts));
+        },
     });
     return {store, api, sync, calls, fx, setDay: (d) => { currentDay = d; }};
 };
@@ -298,6 +347,281 @@ await test("冷对账：闪卡被删的卡 fc 清空，但成长进度不回退"
     eq(store.data.cards[ID].fc.s, 0, "fc 展示归零");
     eq(store.data.cards[ID].grow.water, water, "成长进度保留");
     eq(fx.filter((x) => x[0] === "render").length, 1, "只重绘一次");
+});
+
+/* ---------- 钉卡：从单词树直接复习这张卡 ---------- */
+
+await test("reviewCard：按卡包找到 cardID → 记下钉卡 → 打开词林卡包原生复习", async () => {
+    const {sync, calls} = setup();
+    await sync.bind({notify: false});
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.cardID, r.deckID], [true, "card1", "deck1"], "钉卡成功");
+    assert(calls.some((c) => c.startsWith("deckcards:deck1:1")), "应按卡包分页找卡");
+    assert(calls.some((c) => c.startsWith("openTab:")), "应打开原生复习页签");
+    const opened = JSON.parse(calls.find((c) => c.startsWith("openTab:")).slice("openTab:".length));
+    eq(opened, {card: {type: "all", id: "deck1", title: "词林"}}, "打开的是词林卡包");
+    const p = sync.takePin();
+    eq([p.cardID, p.blockID, p.deckID], ["card1", ID, "deck1"], "钉卡内容");
+    eq([p.card.cardID, p.card.blockID, p.card.state], ["card1", ID, 0], "注入卡形状");
+    eq(sync.takePin(), null, "钉卡是一次性的");
+    sync.destroy();
+});
+
+await test("reviewCard：卡包里没有这张卡 → 自动补制一次再钉卡并打开复习", async () => {
+    const {sync, api, calls} = setup();
+    await sync.bind({notify: false});
+    api.setDeckCards({blocks: []});
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.cardID, r.deckID], [true, "card-" + ID, "deck1"], "补制后钉卡成功");
+    assert(calls.includes("add:deck1:1"), "补制了一次");
+    assert(calls.some((c) => c.startsWith("openTab:")), "应打开原生复习页签");
+    sync.destroy();
+});
+
+await test("reviewCard：补制后仍找不到卡 → nocard，不打开复习", async () => {
+    const {sync, api, calls} = setup();
+    await sync.bind({notify: false});
+    api.setDeckCards({blocks: []});
+    api.setAutoAdd(false);
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.reason], [false, "nocard"], "确实没制卡");
+    assert(!calls.some((c) => c.startsWith("openTab:")), "不应打开复习");
+    eq(sync.takePin(), null, "不留钉卡");
+    sync.destroy();
+});
+
+await test("reviewCard：没有这棵树 → missing，不打开复习", async () => {
+    const {sync, calls} = setup();
+    await sync.bind({notify: false});
+    calls.length = 0;
+    eq(await sync.reviewCard("20261201000009-zzzzzzz"), {ok: false, reason: "missing"}, "没有这棵树");
+    assert(!calls.some((c) => c.startsWith("openTab:")), "不应打开复习");
+    sync.destroy();
+});
+
+await test("openDeck：打开词林卡包复习（不钉卡）", async () => {
+    const {sync, calls} = setup();
+    eq(sync.openDeck(), false, "还没建卡包时打不开");
+    await sync.bind({notify: false});
+    calls.length = 0;
+    eq(sync.openDeck(), true, "有卡包就能打开");
+    const opened = JSON.parse(calls.find((c) => c.startsWith("openTab:")).slice("openTab:".length));
+    eq(opened.card.id, "deck1", "打开词林卡包");
+    eq(sync.takePin(), null, "openDeck 不钉卡");
+    sync.destroy();
+});
+
+await test("自测拦截：只拦这一张卡的评分请求，命中一次即失效，destroy 还原", async () => {
+    const {sync} = setup();
+    const original = globalThis.fetch;
+    const seen = [];
+    const spy = (input, init) => {
+        seen.push(typeof input === "string" ? input : (input && input.url));
+        return Promise.resolve({status: 200, headers: {get: () => "application/json"}, json: () => Promise.resolve({code: 0, data: "real"})});
+    };
+    globalThis.fetch = spy;
+    try {
+        eq(sync.armSelfTest("card1"), true, "武装成功");
+        const hit = await globalThis.fetch("/api/riff/reviewRiffCard", {
+            method: "POST", body: JSON.stringify({deckID: "deck1", cardID: "card1", rating: 3}),
+        });
+        eq(await hit.json(), {code: 0, msg: "", data: null}, "本地短路返回成功");
+        eq(seen, [], "原 fetch 没被调用 —— 这次评分不写回闪卡");
+
+        /* 命中一次后失效：同一张卡再来就走真实请求 */
+        const again = await globalThis.fetch("/api/riff/reviewRiffCard", {
+            method: "POST", body: JSON.stringify({deckID: "deck1", cardID: "card1", rating: 3}),
+        });
+        eq((await again.json()).data, "real", "第二次透传");
+        eq(seen, ["/api/riff/reviewRiffCard"], "第二次才真正发出去");
+
+        /* 重新武装后，别的卡 / 别的接口一律透传 */
+        sync.armSelfTest("card1");
+        await globalThis.fetch("/api/riff/reviewRiffCard", {
+            method: "POST", body: JSON.stringify({deckID: "deck1", cardID: "card2", rating: 3}),
+        });
+        await globalThis.fetch("/api/riff/getRiffDecks", {method: "POST", body: "{}"});
+        eq(seen.length, 3, "别的卡与别的接口都透传");
+    } finally {
+        sync.destroy();
+        eq(globalThis.fetch === spy, true, "destroy 应把 fetch 还原成原来的那个");
+        globalThis.fetch = original;
+    }
+});
+
+/* ---------- 快照数据源：按「词林」卡包读 ---------- */
+
+await test("快照按卡包读：fc 展示数据来自「词林」卡包，不再碰只读内置卡包的接口", async () => {
+    const {store, sync, calls, api} = setup();
+    await sync.bind({notify: false});
+    assert(api.getRiffCardsByBlockIDs === undefined, "桩里根本没有那个接口 —— 用了就会炸");
+    calls.length = 0;
+    api.setSnapshot({blocks: [block(12, {reps: 7, lapses: 2})]});
+    const r = await sync.syncAll();
+    eq(r.applied, 1, "刷新了一张");
+    assert(calls.includes("deckcards:deck1:1"), "应按卡包读卡，实际：" + calls.join(","));
+    eq([store.data.cards[ID].fc.s, store.data.cards[ID].fc.reps, store.data.cards[ID].fc.lapses],
+        [12, 7, 2], "详情页展示的复习 / 重试次数来自卡包");
+});
+
+await test("卡包超过一页：读完所有页才收工（目标卡在第 2 页）", async () => {
+    const {store, sync, calls, api} = setup();
+    await sync.bind({notify: false});
+    const filler = [];
+    for (let i = 0; i < 249; i++) {
+        filler.push({
+            id: "filler-" + i,
+            riffCardID: "c" + i,
+            riffCard: {due: iso(NOW), reps: 1, lapses: 0, state: 2, lastReview: iso(NOW - DAY)},
+        });
+    }
+    api.setSnapshot({blocks: filler.concat([block(15)])});
+    calls.length = 0;
+    const r = await sync.syncAll();
+    eq(r.applied, 1, "刷新了自己的卡");
+    eq(r.missing, [], "不缺卡");
+    assert(calls.includes("deckcards:deck1:1") && calls.includes("deckcards:deck1:2"), "应翻两页");
+    eq(store.data.cards[ID].fc.s, 15, "第 2 页的卡也读到了");
+});
+
+await test("从没复习过的卡（内核零时间 lastReview）不会被算成超长间隔", async () => {
+    const {store, sync, api} = setup();
+    await sync.bind({notify: false});
+    api.setSnapshot({blocks: [{
+        id: ID,
+        riffCardID: "card1",
+        /* 内核对没复习过的卡：due 填当下、lastReview 是零时间 */
+        riffCard: {due: iso(NOW), reps: 0, lapses: 0, state: 0, lastReview: "0001-01-01T00:00:00Z"},
+    }]});
+    const r = await sync.syncAll();
+    eq(r.missing, [], "卡在卡包里，不算缺卡");
+    eq([store.data.cards[ID].fc.s, store.data.cards[ID].fc.reps, store.data.cards[ID].stage],
+        [0, 0, "发芽"], "没复习过就是发芽，不会被顶成成材");
+});
+
+await test("读卡包失败：fc 展示数据原样保留，但闪卡评分照常攒次数", async () => {
+    const {store, sync, api} = setup();
+    await sync.bind({notify: false});
+    const before = JSON.stringify(store.data.cards[ID].fc);
+    api.setDeckError(new Error("boom"));
+    const r = await sync.syncAll();
+    eq([r.skipped, r.applied], [true, 0], "整轮跳过");
+    eq(JSON.stringify(store.data.cards[ID].fc), before, "fc 一个字都没改（读失败 ≠ 卡没了）");
+    const ev = await sync.handleEvent({type: "3", card: {blockID: ID}});
+    eq([ev.banked, store.data.cards[ID].grow.bank], [true, 1], "读不到快照也照常攒次数");
+});
+
+await test("卡包 ID 丢了：按卡包名找回来再读快照", async () => {
+    const {store, sync, api} = setup();
+    await sync.bind({notify: false});
+    store.data.flashcard.deckID = "";
+    api.setDecks([{id: "deckX", name: "词林"}]);
+    const r = await sync.syncAll();
+    eq(r.applied, 1, "照常刷新");
+    eq(store.data.flashcard.deckID, "deckX", "卡包 ID 已找回");
+});
+
+/* ---------- 思源 3.9.0 闪卡 V2：强化复习绕开每日排期额度 ---------- */
+
+await test("V2 active：reviewCard 开强化会话（cardIDs 只有这一张），不设钉卡", async () => {
+    const {sync, api, calls} = setup();
+    api.setV2("Active");   /* 内核真实值：kernel/flashcard/migration_lifecycle.go */
+    await sync.bind({notify: false});
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.mode, r.cardID, r.deckID], [true, "reinforcement", "card1", "deck1"], "走强化会话");
+    const opened = JSON.parse(calls.find((c) => c.startsWith("openTab:")).slice("openTab:".length));
+    eq(opened, {card: {
+        type: "all", id: "deck1", title: "词林",
+        reviewMode: "reinforcement", cardIDs: ["card1"],
+    }}, "强化会话只指定这一张卡");
+    eq(sync.takePin(), null, "V2 不用 updateCards 钉卡");
+    eq(sync.hasPin(), false, "不会触发页签补刷");
+    assert(calls.includes("migration"), "探测过 V2 状态");
+    sync.destroy();
+});
+
+for (const state of ["Preparing", "LegacyDiverged", "active", "legacy_diverged"]) {
+    await test("V2 " + state + "：与内核兼容层判定一致，也走强化会话", async () => {
+        const {sync, api} = setup();
+        api.setV2(state);
+        await sync.bind({notify: false});
+        const r = await sync.reviewCard(ID);
+        eq([r.ok, r.mode], [true, "reinforcement"], "走强化会话");
+        sync.destroy();
+    });
+}
+
+await test("V2 Legacy：回退到 3.8.x 的 pin + updateCards 路径", async () => {
+    const {sync, api, calls} = setup();
+    api.setV2("Legacy");
+    await sync.bind({notify: false});
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.mode], [true, "pin"], "回退钉卡");
+    const opened = JSON.parse(calls.find((c) => c.startsWith("openTab:")).slice("openTab:".length));
+    eq(opened, {card: {type: "all", id: "deck1", title: "词林"}}, "打开卡包页签");
+    assert(sync.takePin(), "应留下钉卡");
+    sync.destroy();
+});
+
+await test("V2 接口不存在 / 报错：一律回退旧路径，不因为探测失败就打不开复习", async () => {
+    const {sync, api} = setup();
+    api.getFlashcardMigrationStatus = async () => { throw new Error("no such api"); };
+    await sync.bind({notify: false});
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.mode], [true, "pin"], "接口报错时回退钉卡");
+    sync.destroy();
+});
+
+await test("V2 评分事件：rating 字符串 + cardID 反查词卡 → 攒一次次数", async () => {
+    const {store, sync, api, fx} = setup();
+    api.setV2("Active");   /* 内核真实值：kernel/flashcard/migration_lifecycle.go */
+    await sync.bind({notify: false});
+    fx.length = 0;
+    const r = await sync.handleEvent({
+        cardID: "card1", sourceID: "source-hash-not-a-block-id",
+        reviewMode: "reinforcement", rating: "good",
+    });
+    eq([r.banked, r.rating], [true, "good"], "攒了一次次数");
+    eq(store.data.cards[ID].grow.bank, 1, "反查到词卡并写入 grow.bank");
+    assert(fx.some((x) => x[0] === "render"), "通知面板重绘");
+    sync.destroy();
+});
+
+await test("V2 事件里的 cardID 找不到对应词卡 → 不误攒次数", async () => {
+    const {store, sync, api} = setup();
+    api.setV2("Active");   /* 内核真实值：kernel/flashcard/migration_lifecycle.go */
+    await sync.bind({notify: false});
+    const r = await sync.handleEvent({cardID: "unknown-card", rating: "again"});
+    eq(r, null, "忽略");
+    eq(store.data.cards[ID].grow.bank, 0, "不动这棵树");
+    sync.destroy();
+});
+
+await test("V2 非评分事件（无 rating、无 type）不动树", async () => {
+    const {store, sync, api} = setup();
+    api.setV2("Active");   /* 内核真实值：kernel/flashcard/migration_lifecycle.go */
+    await sync.bind({notify: false});
+    const r = await sync.handleEvent({cardID: "card1", sessionID: "s1"});
+    eq(r, null, "忽略");
+    eq(store.data.cards[ID].grow.bank, 0, "不动这棵树");
+    sync.destroy();
+});
+
+await test("V2 下「复习全部闪卡」仍按卡包到期队列打开，不钉卡", async () => {
+    const {sync, api, calls} = setup();
+    api.setV2("Active");   /* 内核真实值：kernel/flashcard/migration_lifecycle.go */
+    await sync.bind({notify: false});
+    calls.length = 0;
+    eq(sync.openDeck(), true, "能打开");
+    const opened = JSON.parse(calls.find((c) => c.startsWith("openTab:")).slice("openTab:".length));
+    eq(opened.card.reviewMode, undefined, "普通会话（受排期额度约束是符合预期的）");
+    eq(sync.takePin(), null, "不钉卡");
+    sync.destroy();
 });
 
 console.log("闪卡联动：" + pass + " 项通过，" + fails.length + " 项失败");

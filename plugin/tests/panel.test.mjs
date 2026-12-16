@@ -63,6 +63,18 @@ const makeEl = (tag) => {
             el.children.push(child);
             return child;
         },
+        insertBefore(node, ref) {
+            const i = ref ? el.children.indexOf(ref) : -1;
+            if (i < 0) {
+                el.children.push(node);
+            } else {
+                el.children.splice(i, 0, node);
+            }
+            return node;
+        },
+        get firstChild() {
+            return el.children[0] || null;
+        },
         replaceChildren(...nodes) {
             el.children = [];
             nodes.forEach((n) => el.appendChild(n));
@@ -1105,11 +1117,20 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     await store.load();
     store.data.garden = Object.assign({}, GARDEN);
     let quizStarted = 0;
+    const reviewed = [];
     const flashcard = {
         isOn: () => true,
         ensureBound: async () => ({added: 0}),
         recordQuiz: (id, right) => ({counted: right, action: right ? "fert" : null, reason: "ok", leveled: false, card: store.data.cards[id]}),
         useWater: () => ({action: "water", counted: true, leveled: false, card: store.data.cards[Object.keys(store.data.cards)[0]]}),
+        reviewCard: async (id) => {
+            reviewed.push(id);
+            return {ok: true, cardID: "card1", deckID: "deck1"};
+        },
+        openDeck: () => {
+            reviewed.push("deck");
+            return true;
+        },
     };
     const panel = createPanel({store, app: {}, flashcard, today: T0});
     const host = makeEl("div");
@@ -1126,8 +1147,18 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     assert(info.includes("浇水 0 / 3"), "详情应显示浇水进度");
     assert(info.includes("解锁施肥"), "浇水未满应提示先解锁施肥");
     assert(info.includes("暂无可浇水次数"), "无次数时应显示提示");
-    assert(buttonByText(host, "浇水（暂无次数）"), "应有浇水按钮（当前无次数）");
-    assert(buttonByText(host, "去闪卡复习攒次数"), "应有去闪卡攒次数入口");
+    const waterBtn = buttonByText(host, "没水了 · 复习这张卡");
+    assert(waterBtn, "没有次数时浇水按钮应变成「复习这张卡」");
+    assert(waterBtn.disabled === false, "没水时按钮应可点（去复习这张卡）");
+    const cardId = Object.keys(store.data.cards)[0];
+    waterBtn.click();
+    await tick();
+    eq(reviewed, [cardId], "点它应钉卡复习这棵树对应的闪卡");
+    const goBtn = buttonByText(host, "复习全部闪卡");
+    assert(goBtn, "应有复习全部闪卡入口");
+    goBtn.click();
+    await tick();
+    eq(reviewed, [cardId, "deck"], "复习全部闪卡应打开卡包复习（不钉卡）");
     const fertBtn = buttonByText(host, "做题施肥");
     assert(fertBtn, "应有做题施肥入口");
     assert(fertBtn.disabled === true, "浇水未解锁时施肥按钮应禁用");

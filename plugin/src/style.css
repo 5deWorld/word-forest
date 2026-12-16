@@ -130,12 +130,13 @@
     height: auto;
 }
 
-/* 悬停：其余的树压暗，这一棵提亮 —— 与叶片 / 果实悬停同一参数 */
+/* 悬停：其余的树压暗，这一棵提亮 —— 与叶片 / 果实悬停同一参数。
+   天空组（.wf-sky）不参与压暗：背景一暗，提示和树就都看不清了。 */
 .wf-canvas svg g {
     transition: opacity .12s ease;
 }
 
-.wf-stage.wf-dim .wf-canvas svg g {
+.wf-stage.wf-dim .wf-canvas svg g:not(.wf-sky) {
     opacity: .2;
 }
 
@@ -198,6 +199,10 @@
 .wf-tip-word {
     font-size: 14px;
     font-weight: 600;
+    /* 单词再长也不换行：提示的高度固定，才保证它整块落在顶部的天空带里、不压到树苗 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .wf-tip-sub {

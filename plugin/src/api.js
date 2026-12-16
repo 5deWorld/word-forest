@@ -68,8 +68,27 @@ module.exports = {
     removeRiffCards: (deckID, blockIDs) => post("/api/riff/removeRiffCards", {deckID, blockIDs}),
 
     /**
-     * 批量快照（权威数据源）→ {blocks: [{id, riffCardID, riffCard: {due, reps, lapses, state, lastReview}}]}
-     * 注意：返回的块顺序不保证与请求一致，调用方必须按 id 对号入座。
+     * 按卡包分页列卡（**快照与钉卡的唯一数据源**）
+     * → {blocks: [{id, riffCardID, riffCard: {due, reps, lapses, state, lastReview}}], total, pageCount}
+     *
+     * 为什么不用 `/api/riff/getRiffCardsByBlockIDs`：内核那个接口只读**内置卡包**
+     * （kernel/model/flashcard.go 的 GetFlashcardsByBlockIDs 用的是 Decks[builtinDeckID]），
+     * 而词林的卡全在「词林」卡包里 —— 用它取快照永远取不到东西。
+     *
+     * page 从 1 开始（内核不校验，page=0 会越界）；pageSize 不传时内核默认 20。
      */
-    getRiffCardsByBlockIDs: (blockIDs) => post("/api/riff/getRiffCardsByBlockIDs", {blockIDs}),
+    getRiffCards: (deckID, page, pageSize) => post("/api/riff/getRiffCards", {
+        id: deckID,
+        page: page || 1,
+        pageSize: pageSize || 200,
+    }),
+
+    /**
+     * 3.9.0 起：查闪卡 V2 迁移状态 → {state, ...}。
+     *
+     * state="active"（另有 preparing / legacy_diverged）表示内核已切到 V2 会话，
+     * 旧 riff 接口由兼容层代理、`updateCards` 钩子与 `click-flashcard-action` 都不再走。
+     * 3.8.x 没有这个接口，调用会失败 —— 调用方据此回退到旧的钉卡路径。
+     */
+    getFlashcardMigrationStatus: () => post("/api/flashcard/getMigrationStatus", {}),
 };

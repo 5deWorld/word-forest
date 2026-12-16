@@ -37,6 +37,13 @@ const h = (tag, cls, text) => {
 
 /* 动画用的 SVG 小工具。纯装饰，不参与任何逻辑；测试桩里 createElementNS 会回落到假元素。 */
 const SVG_NS = "http://www.w3.org/2000/svg";
+/**
+ * 林分视图顶部的天空带高度（像素）。
+ * 整片林子下移这么多、带内不放树：悬停的单词提示固定浮在左上角，落在天空里，
+ * 再也不会盖住靠近上边缘的树苗；带内画天空与远山（白天），不再是一片空白。
+ * 昼夜切换以后按显示时间选主题（stand.js 的 SKY_THEMES），这里只管高度。
+ */
+const SKY_H = 72;
 const svgEl = (tag, attrs, kids) => {
     const e = document.createElementNS(SVG_NS, tag);
     if (attrs) {
@@ -352,6 +359,8 @@ const createPanel = (ctx) => {
         const model = buildStand(list, {
             width: size.width,
             height: size.height,
+            /* 天空带：带内不放树，悬停提示落在这里；背景画天空 + 远山 */
+            sky: SKY_H,
             autoPage: s.autoPage !== false,
             pageSize: +s.pageSize || 0,
             page,
@@ -363,7 +372,19 @@ const createPanel = (ctx) => {
         lastModel = model;
         page = model.paging.page;
 
-        canvas.replaceChildren(core.buildSVG(model, {merge: true}));
+        const svg = core.buildSVG(model, {merge: true});
+        /* 天空带插到最前面当背景：地面与树都画在它上面，远景树冠自然压在山前 */
+        if (model.sky && model.sky.length) {
+            const skyG = svgEl("g", {"class": "wf-sky"}, model.sky.map((p) => {
+                const attrs = {d: p.d, fill: p.f};
+                if (p.o !== undefined && p.o < 1) {
+                    attrs.opacity = String(p.o);
+                }
+                return svgEl("path", attrs);
+            }));
+            svg.insertBefore(skyG, svg.firstChild || null);
+        }
+        canvas.replaceChildren(svg);
 
         /* 热区：按树冠包围盒；model.trees 已按 y 排序，所以近处的热区自然压在上层 */
         const frag = document.createDocumentFragment();
@@ -653,12 +674,16 @@ const createPanel = (ctx) => {
                次数来自每一次闪卡评分（含 again/hard），每卡每天最多攒 3 次、最多囤 9 次；
                一天可浇多次，但每卡每天最多浇 3 次；评分同时按掌握度调本阶段门槛。 */
             const canWater = own && !grow.mature && grow.canWater > 0 && !!flashcard;
+            /* 没有次数时，这个按钮就是「去复习这张卡」的入口：
+               打开思源原生闪卡复习，第一张就是这棵树对应的卡（钉卡，见 sync.reviewCard）。 */
+            const noBank = own && !grow.mature && grow.waterLeftToday > 0 && grow.bank <= 0
+                && !!flashcard && typeof flashcard.reviewCard === "function";
             const waterLabel = grow.mature ? "已成材"
                 : (grow.waterLeftToday <= 0 ? "浇水（今日已满）"
-                    : (grow.bank > 0 ? "浇水（今日可浇 " + grow.canWater + " 次）" : "浇水（暂无次数）"));
+                    : (grow.bank > 0 ? "浇水（今日可浇 " + grow.canWater + " 次）" : "没水了 · 复习这张卡"));
             const water = h("button", "wf-btn wf-btn--primary", waterLabel);
             water.type = "button";
-            water.disabled = !canWater;
+            water.disabled = !(canWater || noBank);
             water.title = !own
                 ? "示例词表没有对应闪卡 —— 先种下自己的词"
                 : (grow.mature
@@ -668,9 +693,32 @@ const createPanel = (ctx) => {
                         : (grow.bank > 0
                             ? "消耗一次浇水次数给这棵树浇水；每天最多浇 " + grow.dailyWaterMax
                               + " 次，次数在思源闪卡每次复习后获得（每天最多攒 " + grow.dailyBankMax + " 次）"
-                            : "没有可浇水次数 —— 先去思源闪卡复习，复习一次就攒一次（每天最多攒 "
-                              + grow.dailyBankMax + " 次）")));
+                            : "没有可浇水次数 —— 点这里打开思源闪卡复习，第一张就是这棵树对应的卡；"
+                              + "评一次就攒一次（每天最多攒 " + grow.dailyBankMax + " 次）")));
+            /* 钉卡入口：打开原生复习并把这棵树对应的卡顶到第一位；失败时按原因给提示。 */
+            const reviewThisCard = () => {
+                if (!flashcard || typeof flashcard.reviewCard !== "function") {
+                    showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");
+                    return;
+                }
+                Promise.resolve(flashcard.reviewCard(card.id)).then((r) => {
+                    if (r && r.ok) {
+                        return;
+                    }
+                    const tip = !r ? "打开闪卡复习失败"
+                        : (r.reason === "off" ? "还没接入闪卡"
+                            : (r.reason === "nocard" ? "这张词卡还没做成闪卡 —— 稍等自动制卡后再试"
+                                : (r.reason === "deck" ? "还没建好词林卡包"
+                                    : (r.reason === "noopen" ? "请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习"
+                                        : (r.message || "打开闪卡复习失败")))));
+                    showMessage(tip, 5000, "info");
+                }).catch((e) => showMessage("打开闪卡复习失败：" + e.message, 6000, "error"));
+            };
             water.addEventListener("click", () => {
+                if (!canWater && noBank) {
+                    reviewThisCard();
+                    return;
+                }
                 /* sync 默认会先重绘（onProjection）再播动画（flashFx），顺序已保证。 */
                 const r = flashcard && flashcard.useWater(card.id);
                 if (!r || !r.counted) {
@@ -687,16 +735,19 @@ const createPanel = (ctx) => {
             });
             actions.appendChild(water);
 
-            /* 去闪卡复习：攒浇水次数的入口（任何评分都 +1 次，每卡每天最多攒 3 次）。 */
-            const go = h("button", "wf-btn", "去闪卡复习攒次数");
+            /* 复习整个词林卡包：按到期队列走，不钉卡（想只复习某棵树就用上面的按钮）。 */
+            const go = h("button", "wf-btn", "复习全部闪卡");
             go.type = "button";
             go.disabled = !own;
             go.title = own
-                ? "打开思源闪卡复习；每复习一次攒一次浇水次数（每卡每天最多 " + grow.dailyBankMax
-                  + " 次、最多囤 " + grow.bankCap + " 次），每天最多浇 " + grow.dailyWaterMax
-                  + " 次。简单/良好让树更省水，困难/重试让它更渴、需要更多复习"
+                ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数（每卡每天最多 "
+                  + grow.dailyBankMax + " 次、最多囤 " + grow.bankCap + " 次），每天最多浇 "
+                  + grow.dailyWaterMax + " 次。简单/良好让树更省水，困难/重试让它更渴、需要更多复习"
                 : "示例词表没有对应闪卡 —— 先种下自己的词";
             go.addEventListener("click", () => {
+                if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {
+                    return;
+                }
                 const bar = (typeof document !== "undefined" && document.getElementById)
                     ? document.getElementById("barRiffCard") : null;
                 if (bar && typeof bar.click === "function") {
