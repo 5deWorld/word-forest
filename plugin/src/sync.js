@@ -5,7 +5,9 @@
  *   · **任何一次闪卡评分** → growth.bankWater 攒一次浇水次数（不播动画、不直接长树），
  *     并按掌握度调整本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2；
  *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够额度（不扣已有进度，重试不是惩罚）；
+ *     每卡每天最多攒 3 次、额度最多囤 9 次（growth 里的上限）；
  *   · 浇水 = 用户在详情页点「浇水」→ useWater 消耗一次次数 → 播洒水壶动画、树 water +1；
+ *     一天可浇多次，每卡每天最多 3 次（growth 里的上限）；
  *   · 施肥 = 词林自己做题答对 → growth.applyFert（浇水满有效门槛才解锁）；
  *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。
  *
@@ -121,17 +123,11 @@ const createSync = (ctx) => {
         return applyToCard(Object.assign({}, card, {fc}), card.grow, t);
     };
 
-    /** 账本按「类型 + 词卡 + 当天」去重，防连刷；动画照播不受影响。 */
-    const addLedger = (action, id) => {
+    /** 账本按有效动作累计（一天浇多次就记多次）；每日上限由 growth 把关，账本不再按天去重。 */
+    const addLedger = (action) => {
         const led = store.data.ledger;
         const key = action === "fert" ? "fert" : "water";
-        const d = day();
-        const dedupKey = id + "|" + key;
-        if (led.lastLedgerDay[dedupKey] === d) {
-            return false;
-        }
         led[key] = (led[key] | 0) + 1;
-        led.lastLedgerDay[dedupKey] = d;
         return true;
     };
 
@@ -206,7 +202,7 @@ const createSync = (ctx) => {
             if (!fresh) {
                 return null;
             }
-            /* 攒次数 + 调门槛，同日同卡去重；不记账本（浇水时才记）、不播动画。 */
+            /* 攒次数 + 调门槛，当日额度由 growth 把关；不记账本（浇水时才记）、不播动画。 */
             const outcome = bankWater(fresh, rating, day(), now);
             store.data.cards[id] = outcome.card;
             /* 只重绘（更新次数 / 门槛显示）；攒次数不播动画，浇水动作才是动画触发点。 */
@@ -227,8 +223,8 @@ const createSync = (ctx) => {
     };
 
     /**
-     * 用户手动浇水：消耗一次 waterBank → water +1 → 可能升级，播洒水壶动画、记账本。
-     * 返回 null 表示不能浇（次数不足 / 成材 / 未接入）。
+     * 用户手动浇水：消耗一次 bank → water +1 → 可能升级，播洒水壶动画、记账本。
+     * 一天可浇多次，但受 growth 的每日上限约束；返回 null 表示未接入闪卡。
      * @param {string} id 词卡 ID
      * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。
      */
@@ -240,12 +236,12 @@ const createSync = (ctx) => {
         if (!card) {
             return null;
         }
-        const outcome = useWater(card, Date.now());
+        const outcome = useWater(card, day(), Date.now());
         if (!outcome.counted) {
             return {action: null, counted: false, reason: outcome.reason, card: outcome.card};
         }
         store.data.cards[id] = outcome.card;
-        addLedger("water", id);
+        addLedger("water");
         if (!opts || !opts.quiet) {
             /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。 */
             callPanel("onProjection");
@@ -284,7 +280,7 @@ const createSync = (ctx) => {
         if (correct) {
             action = "fert";
             if (outcome.counted) {
-                addLedger("fert", id);
+                addLedger("fert");
             }
         }
         if (!opts || !opts.quiet) {

@@ -135,7 +135,7 @@ check("onLayoutReady 读入数据（首次运行为默认值）", async () => {
     plugin.onload();
     return plugin.onLayoutReady().then(() => {
         const d = plugin.store.data;
-        assert(d.version === 4, "版本号不对（v4 起带双轨成长 grow）");
+        assert(d.version === 5, "版本号不对（v5 起带每日多次浇水计数）");
         assert(d.garden === null, "首次运行 garden 应为 null");
         assert(typeof d.cards === "object" && Object.keys(d.cards).length === 0, "首次运行不应有词卡");
         assert(d.settings && d.settings.autoPage === true, "默认设置不对");

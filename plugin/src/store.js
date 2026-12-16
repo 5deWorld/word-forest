@@ -13,7 +13,7 @@
 const STORAGE_NAME = "word-forest";
 
 /** 当前数据结构的版本号。改字段含义时 +1，并在 migrate() 里补迁移。 */
-const DATA_VERSION = 4;
+const DATA_VERSION = 5;
 
 const {newSrs} = require("./srs.js");
 const {newFc} = require("./flashcard.js");
@@ -25,7 +25,7 @@ const defaults = () => ({
     garden: null,
     /** 词卡：文档 ID → Card（形态参数 + 记忆状态）。解析器就绪后由导入流程写入 */
     cards: {},
-    /** 经营统计：跨词累计；lastLedgerDay 按词卡 ID 做同日去重 */
+    /** 经营统计：按有效动作跨词累计；每日上限由 growth 管，账本不再按天去重 */
     ledger: {water: 0, fert: 0, fruits: [], lastLedgerDay: {}},
     /**
      * 闪卡联动设置。接入闪卡是**必选项**：确认种下后自动制卡，默认就是 flashcard 模式。
@@ -66,8 +66,11 @@ const migrate = (saved) => {
     if (!out.cards || typeof out.cards !== "object") {
         out.cards = {};
     }
-    /* v1 → v2：补空复习记录；v2 → v3：补闪卡投影；v3 → v4：补双轨成长字段。
+    /* v1 → v2：补空复习记录；v2 → v3：补闪卡投影；v3 → v4：补双轨成长字段；
+       v4 → v5：攒次数 / 浇水从「同日只一次」改为「当日计数 + 每日上限」。
        只补缺，不动已有值 —— 老用户的进度一个字节都不能丢。 */
+    const d = new Date();
+    const localToday = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
     Object.keys(out.cards).forEach((id) => {
         const c = out.cards[id];
         if (c && typeof c === "object") {
@@ -80,13 +83,20 @@ const migrate = (saved) => {
             if (!c.grow || typeof c.grow !== "object") {
                 c.grow = newGrow();
             } else {
-                /* v4 → 4.x：给已有的 grow 补新增字段（可浇水次数、掌握度需水量），只补缺不覆盖。 */
+                /* v4 → v5：给已有的 grow 补新增字段（可浇水次数、掌握度需水量、每日计数），只补缺不覆盖。 */
+                const hadBankDay = c.grow.bankDay !== undefined;
                 const fresh = newGrow();
                 Object.keys(fresh).forEach((k) => {
                     if (c.grow[k] === undefined) {
                         c.grow[k] = fresh[k];
                     }
                 });
+                /* 旧字段 lastBankDay 是「同日只攒一次」的日期戳：若今天已攒过，
+                   就按已用 1 次额度迁移，免得重载插件后当天凭空多攒一次。 */
+                if (!hadBankDay && c.grow.lastBankDay === localToday) {
+                    c.grow.bankDay = localToday;
+                    c.grow.bankToday = 1;
+                }
             }
         }
     });

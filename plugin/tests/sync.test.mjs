@@ -5,7 +5,8 @@
  *   · 自动制卡（接入必选）：种下后把未绑定的词卡做成闪卡，只写卡包与插件数据，不碰用户笔记；
  *   · 任何一次闪卡评分 = 攒一次浇水次数（不浇水、不播动画），并按掌握度调门槛
  *     （easy −1 / good 0 / hard +1 / again +2）；重试不扣进度，但树更渴、得更多复习；
- *   · 用户点浇水 useWater = 消耗一次次数 → water +1、播动画、记账本；
+ *     每卡每天最多攒 3 次、最多囤 9 次；一天可浇多次，每卡每天最多浇 3 次；
+ *   · 用户点浇水 useWater = 消耗一次次数 → water +1、播动画、记账本（按次累计）；
  *   · 词林做题答对 = 施肥；浇水未满时施肥无效；
  *   · 树的阶段只由 grow 双轨决定，事件里的旧 reps 一律不信。
  *
@@ -226,21 +227,29 @@ await test("翻面 / 跳过不是评分：不攒次数、不调门槛、不重�
     assert(!fx.some((x) => x[0] === "render"), "不重绘");
 });
 
-await test("同一天重复 good：次数只攒一次；攒的次数可以连浇、账本按天去重", async () => {
+await test("同一天可攒多次、连浇多次：每日攒 3 次 / 浇 3 次，账本按次累计", async () => {
     const {store, sync, fx, setDay} = setup();
     await sync.bind({notify: false});
     fx.length = 0;
     await sync.handleEvent({type: "3", card: {blockID: ID}});
     await sync.handleEvent({type: "3", card: {blockID: ID}});
-    eq(store.data.cards[ID].grow.bank, 1, "同日只攒一次");
+    await sync.handleEvent({type: "3", card: {blockID: ID}});
+    eq([store.data.cards[ID].grow.bank, store.data.cards[ID].grow.bankToday], [3, 3], "同日攒 3 次");
+    const fourth = await sync.handleEvent({type: "3", card: {blockID: ID}});
+    eq([fourth.banked, fourth.reason], [false, "today"], "第 4 次被当日上限挡住");
     setDay("2026-12-17");
     await sync.handleEvent({type: "3", card: {blockID: ID}});
-    eq(store.data.cards[ID].grow.bank, 2, "隔天再攒一次");
-    /* 连浇两次：water +2，但账本同卡同日只记一次 */
+    eq(store.data.cards[ID].grow.bank, 4, "隔天再攒一次");
+    /* 连浇 3 次：water +3，账本按有效动作记 3 次 */
     sync.useWater(ID, {quiet: true});
     sync.useWater(ID, {quiet: true});
-    eq(store.data.cards[ID].grow.water, 2, "连浇两次 water +2");
-    eq(store.data.ledger.water, 1, "账本同日只记一次");
+    sync.useWater(ID, {quiet: true});
+    eq(store.data.cards[ID].grow.water, 3, "连浇三次 water +3");
+    eq(store.data.ledger.water, 3, "账本按次累计");
+    eq(store.data.cards[ID].grow.waterToday, 3, "今日已浇 3 次");
+    const blocked = sync.useWater(ID, {quiet: true});
+    eq([blocked.counted, blocked.reason], [false, "today"], "当天浇满后不可再浇");
+    eq(store.data.ledger.water, 3, "被挡的动作不记账");
 });
 
 await test("词林做题施肥：浇水未满无效，满了才计数", async () => {

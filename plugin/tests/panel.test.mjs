@@ -1163,6 +1163,42 @@ await check("掌握度门槛：详情显示调整后的门槛与「更渴」提�
     assert(info.includes("浇水满 5 次后解锁施肥"), "施肥解锁提示也用有效门槛");
 });
 
+await check("一天可浇多次：详情显示今日额度与上限，按钮按当日可浇次数显示", async () => {
+    resetGarden();
+    const plugin = makePlugin();
+    const store = createStore(plugin);
+    await store.load();
+    store.data.garden = Object.assign({}, GARDEN);
+    const flashcard = {
+        isOn: () => true,
+        ensureBound: async () => ({added: 0}),
+        recordQuiz: () => ({counted: false, action: "fert", reason: "need-water", leveled: false}),
+        useWater: () => ({action: "water", counted: true, leveled: false, card: store.data.cards[Object.keys(store.data.cards)[0]]}),
+    };
+    const panel = createPanel({store, app: {}, flashcard, today: T0});
+    const host = makeEl("div");
+    panel.mount(host);
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    const id = Object.keys(store.data.cards)[0];
+    Object.assign(store.data.cards[id].grow, {bank: 5, bankDay: T0, bankToday: 2, waterDay: T0, waterToday: 1});
+    const hot = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
+    hot.click();
+    await tick();
+    const info = textOf(byClass(host, "wf-info")[0]);
+    assert(info.includes("可浇 5 次"), "应显示囤着的浇水次数");
+    assert(info.includes("今日已浇 1/3、已攒 2/3"), "应显示今日浇水 / 攒次数与上限");
+    assert(info.includes("最多囤 9 次"), "应说明囤积上限");
+    assert(buttonByText(host, "浇水（今日可浇 2 次）"), "按钮按额度和每日上限取小显示");
+    /* 当日浇满：按钮禁用并提示明日再来 */
+    store.data.cards[id].grow.waterToday = 3;
+    panel.render();
+    assert(buttonByText(host, "浇水（今日已满）"), "当日浇满后按钮文案");
+    assert(buttonByText(host, "浇水（今日已满）").disabled === true, "当日浇满后按钮应禁用");
+});
+
 /* ------------------------------------------------------------------ */
 
 console.log("面板种下与浇水流程：" + pass + " 项通过，" + fails.length + " 项失败");

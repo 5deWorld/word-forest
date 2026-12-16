@@ -5,9 +5,11 @@
  *   · 当前主路径：任何一次闪卡评分都攒浇水次数（bankWater）→ 用户手动浇水（useWater）+ 做题施肥（applyFert）；
  *   · 评分按掌握度调本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2（clamp −1..+4）；
  *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够额度；只调门槛、不扣已有进度；
+ *   · **一天可浇多次**：每卡每天最多攒 3 次浇水次数、最多囤 9 次、最多浇 3 次水；
+ *     每日计数跨天归零，升级不重置，防连刷也防一天冲多级；
  *   · 浇水进度满有效门槛才解锁施肥，双满才升阶段；基础门槛 3/1、5/2、8/3，成材封顶；
- *   · 做题答错只停枯不惩罚（touch）；攒次数同日同卡只一次，浇水消耗不去重；
- *   · 旧 applyWater 留作远期自研 SRS，下面前半段测试仍覆盖它；形态 stage / leafTier 只由阶段决定。
+ *   · 做题答错只停枯不惩罚（touch）；形态 stage / leafTier 只由阶段决定。
+ *   · 旧 applyWater 留作远期自研 SRS，下面前半段测试仍覆盖它。
  *
  * 运行：node tests/growth.test.mjs
  */
@@ -50,11 +52,18 @@ check("门槛表：3/1、5/2、8/3，成材封顶", () => {
     eq(G.STAGES, ["发芽", "幼苗", "小树", "成材"], "阶段名");
 });
 
+check("每日上限常量：攒 3 次 / 浇 3 次 / 囤 9 次", () => {
+    eq([G.DAILY_BANK_MAX, G.DAILY_WATER_MAX, G.BANK_CAP], [3, 3, 9], "上限");
+    const g = G.newGrow();
+    eq([g.bankDay, g.bankToday, g.waterDay, g.waterToday], ["", 0, "", 0], "当日计数初值");
+});
+
 check("新卡：发芽、水肥 0、不枯、施肥未解锁", () => {
     const c = card();
     const p = G.progressOf(c.grow);
     eq([p.stage, p.water, p.fert, p.waterNeed, p.fertNeed, p.unlocked, p.mature],
         [0, 0, 0, 3, 1, false, false], "初始进度");
+    eq([p.canWater, p.bankLeftToday, p.waterLeftToday], [0, 3, 3], "今日额度");
     eq(G.overdueOf(c.grow, NOW + 365 * DAY), 0, "新卡不枯");
 });
 
@@ -148,43 +157,105 @@ check("applyToCard 不改入参，形态与枯萎同步", () => {
     eq([c.stage, c.leafTier, c.overdue], ["发芽", "zero", 0], "入参未改");
 });
 
-/* ---- 当前主路径：闪卡攒次数 → 用户手动浇水 ---- */
+/* ---- 当前主路径：闪卡攒次数 → 用户手动浇水（一天可多次、但都有上限） ---- */
 
-check("bankWater：同日同卡只攒一次，跨日可再攒，不直接浇水", () => {
+check("bankWater：同日最多攒 3 次，第 4 次被当日上限挡住，跨日重置", () => {
     let c = card();
     const one = G.bankWater(c, "good", "2026-12-16", NOW);
     eq([one.counted, one.grow.bank, one.grow.water], [true, 1, 0], "攒一次、不浇水");
-    const same = G.bankWater(one.card, "again", "2026-12-16", NOW + 1000);
-    eq([same.counted, same.grow.bank, same.reason], [false, 1, "today"], "同日不重复攒");
-    eq([same.grow.thirst, same.waterNeed], [0, 3], "同日重复也不改门槛");
-    const next = G.bankWater(same.card, "good", "2026-12-17", NOW + DAY);
-    eq([next.counted, next.grow.bank], [true, 2], "隔天再攒");
+    eq([one.grow.bankDay, one.grow.bankToday], ["2026-12-16", 1], "当日计数");
+    c = G.bankWater(one.card, "again", "2026-12-16", NOW + 1000).card;
+    c = G.bankWater(c, "hard", "2026-12-16", NOW + 2000).card;
+    eq([c.grow.bank, c.grow.bankToday], [3, 3], "同日可攒 3 次");
+    const tooMany = G.bankWater(c, "easy", "2026-12-16", NOW + 3000);
+    eq([tooMany.counted, tooMany.reason, tooMany.grow.bank, tooMany.grow.bankToday],
+        [false, "today", 3, 3], "当天攒满 3 次后不再攒");
+    const next = G.bankWater(tooMany.card, "good", "2026-12-17", NOW + DAY);
+    eq([next.counted, next.grow.bank, next.grow.bankDay, next.grow.bankToday],
+        [true, 4, "2026-12-17", 1], "隔天额度归零、可再攒");
     assert(one.grow.lastCare, "攒次数也刷新照料时间");
 });
 
-check("useWater：消耗一次次数 → water +1，可连浇，次数不足无效", () => {
+check("bankWater：额度最多囤 9 次，囤满后不再攒（先浇一些再说）", () => {
     let c = card();
-    c = G.bankWater(c, "good", "2026-12-16", NOW).card;
-    c = G.bankWater(c, "good", "2026-12-17", NOW + DAY).card;   // bank=2
-    const one = G.useWater(c, NOW + DAY);
-    eq([one.counted, one.grow.bank, one.grow.water], [true, 1, 1], "浇一次");
-    const two = G.useWater(one.card, NOW + DAY + 1000);
-    eq([two.counted, two.grow.bank, two.grow.water], [true, 0, 2], "连浇第二次（不去重）");
-    const three = G.useWater(two.card, NOW + DAY + 2000);
-    eq([three.counted, three.reason, three.grow.water], [false, "empty", 2], "次数不足无效");
+    for (let d = 1; d <= 4; d++) {
+        const day = "2026-12-" + String(d).padStart(2, "0");
+        for (let k = 0; k < 3; k++) {
+            c = G.bankWater(c, "good", day, NOW + (d - 1) * DAY + k * 1000).card;
+        }
+    }
+    eq(c.grow.bank, 9, "攒满 9 次");
+    const full = G.bankWater(c, "good", "2026-12-05", NOW + 4 * DAY);
+    eq([full.counted, full.reason, full.grow.bank], [false, "full", 9], "囤满被挡");
+    const watered = G.useWater(full.card, "2026-12-05", NOW + 4 * DAY).card;
+    const again = G.bankWater(watered, "easy", "2026-12-05", NOW + 4 * DAY + 1000);
+    eq([again.counted, again.grow.bank], [true, 9], "浇掉一次后又能攒");
+});
+
+check("同日多次评分：每次有效攒次数都按掌握度调 thirst（clamp 保护）", () => {
+    let c = card();
+    c = G.bankWater(c, "again", "2026-12-16", NOW).card;
+    c = G.bankWater(c, "again", "2026-12-16", NOW + 1000).card;
+    c = G.bankWater(c, "easy", "2026-12-16", NOW + 2000).card;
+    eq([c.grow.thirst, c.grow.bank], [3, 3], "again+again+easy = +3");
+    eq(G.progressOf(c.grow).waterNeed, 6, "门槛 3 + 3 = 6");
+    eq(G.progressOf(c.grow).water, 0, "已有进度不倒扣");
+});
+
+check("useWater：一天可连浇 3 次，第 4 次被每日上限挡住，跨日重置", () => {
+    let c = card();
+    /* 两天各攒 3 次 → 6 次额度（额度可囤，浇水才消耗） */
+    for (let d = 16; d <= 17; d++) {
+        for (let k = 0; k < 3; k++) {
+            c = G.bankWater(c, "good", "2026-12-" + d, NOW + (d - 16) * DAY + k * 1000).card;
+        }
+    }
+    eq(c.grow.bank, 6, "攒 6 次");
+    const one = G.useWater(c, "2026-12-17", NOW + DAY + 10000);
+    eq([one.counted, one.grow.bank, one.grow.water, one.grow.waterToday], [true, 5, 1, 1], "浇一次");
+    const two = G.useWater(one.card, "2026-12-17", NOW + DAY + 11000);
+    const three = G.useWater(two.card, "2026-12-17", NOW + DAY + 12000);
+    eq([two.counted, three.counted, three.grow.water, three.grow.waterToday],
+        [true, true, 3, 3], "同日连浇 3 次");
+    const fourth = G.useWater(three.card, "2026-12-17", NOW + DAY + 13000);
+    eq([fourth.counted, fourth.reason, fourth.grow.water, fourth.grow.bank],
+        [false, "today", 3, 3], "当天浇满 3 次后不可再浇（额度还在）");
+    /* 次日：当日计数归零，囤着的额度继续能用 */
+    const w = G.useWater(fourth.card, "2026-12-18", NOW + 2 * DAY);
+    eq([w.counted, w.grow.waterToday, w.grow.water], [true, 1, 4], "跨天归零后可再浇");
+    eq(G.progressOf(w.grow, "2026-12-18").canWater, 2, "还剩 2 次额度、当日还能浇 2 次");
+});
+
+check("progressOf：canWater 受额度与每日上限双重约束", () => {
+    const g = Object.assign(G.newGrow(), {
+        bank: 9, bankDay: "2026-12-16", bankToday: 3, waterDay: "2026-12-16", waterToday: 1,
+    });
+    const p = G.progressOf(g, "2026-12-16");
+    eq([p.bankToday, p.bankLeftToday, p.waterToday, p.waterLeftToday, p.canWater], [3, 0, 1, 2, 2], "当日额度");
+    const tomorrow = G.progressOf(g, "2026-12-17");
+    eq([tomorrow.bankToday, tomorrow.waterToday, tomorrow.canWater], [0, 0, 3], "跨天全部归零");
+});
+
+check("useWater：次数不足 / 成材时不计数", () => {
+    const c = card();
+    const empty = G.useWater(c, "2026-12-16", NOW);
+    eq([empty.counted, empty.reason, empty.grow.water], [false, "empty", 0], "无次数无效");
+    const mature = card({grow: Object.assign(G.newGrow(), {stage: 3, bank: 5})});
+    const m = G.useWater(mature, "2026-12-16", NOW);
+    eq([m.counted, m.reason], [false, "mature"], "成材封顶");
 });
 
 check("攒次数 + 手动浇水：双满仍正常升阶段", () => {
     let c = card();
-    /* 3 天各攒一次，连浇 3 次 */
-    ["2026-12-16", "2026-12-17", "2026-12-18"].forEach((d, i) => {
-        c = G.bankWater(c, "good", d, NOW + i * DAY).card;
+    /* 一天攒 3 次，连浇 3 次（正好用满每日上限） */
+    ["2026-12-16", "2026-12-16", "2026-12-16"].forEach((d, i) => {
+        c = G.bankWater(c, "good", d, NOW + i * 1000).card;
     });
-    [0, 1, 2].forEach((i) => { c = G.useWater(c, NOW + 2 * DAY + i * 1000).card; });
+    [0, 1, 2].forEach((i) => { c = G.useWater(c, "2026-12-16", NOW + 5000 + i * 1000).card; });
     eq([G.progressOf(c.grow).water, G.progressOf(c.grow).unlocked], [3, true], "浇水满解锁施肥");
-    const fert = G.applyFert(c, "2026-12-18", NOW + 3 * DAY);
+    const fert = G.applyFert(c, "2026-12-16", NOW + 3 * DAY);
     eq([fert.counted, fert.leveled, G.stageName(fert.card.grow)], [true, true, "幼苗"], "双满升幼苗");
-    eq([fert.card.grow.bank, fert.card.grow.water, fert.card.grow.fert], [0, 0, 0], "升级清零（含未用的次数）");
+    eq([fert.card.grow.bank, fert.card.grow.water, fert.card.grow.fert], [0, 0, 0], "升级清零本阶计数");
 });
 
 /* ---- 掌握度 → 本阶段浇水门槛 ---- */
@@ -211,7 +282,7 @@ check("掌握差 → 门槛更高 → 解锁施肥需要更多浇水次数（也
         c = G.bankWater(c, "again", "2026-12-" + d, NOW + i * DAY).card;
     });
     eq([G.progressOf(c.grow).thirst, G.progressOf(c.grow).waterNeed, c.grow.bank], [4, 7, 3], "更渴、额度还是会攒");
-    [0, 1, 2].forEach((i) => { c = G.useWater(c, NOW + 3 * DAY + i * 1000).card; });
+    [0, 1, 2].forEach((i) => { c = G.useWater(c, "2026-12-18", NOW + 3 * DAY + i * 1000).card; });
     eq(G.progressOf(c.grow).water, 3, "浇了 3 次");
     eq(G.progressOf(c.grow).unlocked, false, "3 次不够，施肥还没解锁");
     const blocked = G.applyFert(c, "2026-12-19", NOW + 4 * DAY);
@@ -225,8 +296,8 @@ check("掌握好 → 门槛降低 → 少浇几次就能升级；升级后 thirs
         c = G.bankWater(c, "easy", "2026-12-" + d, NOW + i * DAY).card;
     });
     eq(G.progressOf(c.grow).waterNeed, 2, "门槛降到 2");
-    c = G.useWater(c, NOW + 3 * DAY).card;
-    c = G.useWater(c, NOW + 3 * DAY + 1000).card;
+    c = G.useWater(c, "2026-12-18", NOW + 3 * DAY).card;
+    c = G.useWater(c, "2026-12-18", NOW + 3 * DAY + 1000).card;
     eq(G.progressOf(c.grow).unlocked, true, "浇 2 次就解锁");
     const fert = G.applyFert(c, "2026-12-19", NOW + 4 * DAY);
     eq([fert.counted, fert.leveled, G.stageName(fert.card.grow)], [true, true, "幼苗"], "双满升幼苗");
