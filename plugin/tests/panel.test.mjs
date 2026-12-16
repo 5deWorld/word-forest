@@ -1083,6 +1083,7 @@ await check("接入必选：确认种下后自动制卡（不等用户点按钮�
             boundCalls++;
             return {added: 4};
         },
+        useWater: () => ({action: "water", counted: true, leveled: false}),
     };
     const panel = createPanel({store, app: {}, flashcard, today: T0});
     const host = makeEl("div");
@@ -1093,7 +1094,7 @@ await check("接入必选：确认种下后自动制卡（不等用户点按钮�
     await tick();
     eq(boundCalls, 1, "确认种下后应自动制卡一次");
     /* 状态栏说清双轨口径 */
-    assert(textOf(host).includes("闪卡浇水"), "状态栏应显示双轨口径");
+    assert(textOf(host).includes("手动浇水"), "状态栏应显示双轨口径");
 });
 
 await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", async () => {
@@ -1108,6 +1109,7 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
         isOn: () => true,
         ensureBound: async () => ({added: 0}),
         recordQuiz: (id, right) => ({counted: right, action: right ? "fert" : null, reason: "ok", leveled: false, card: store.data.cards[id]}),
+        useWater: () => ({action: "water", counted: true, leveled: false, card: store.data.cards[Object.keys(store.data.cards)[0]]}),
     };
     const panel = createPanel({store, app: {}, flashcard, today: T0});
     const host = makeEl("div");
@@ -1123,7 +1125,9 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     const info = textOf(byClass(host, "wf-info")[0]);
     assert(info.includes("浇水 0 / 3"), "详情应显示浇水进度");
     assert(info.includes("解锁施肥"), "浇水未满应提示先解锁施肥");
-    assert(buttonByText(host, "去闪卡复习"), "应有去闪卡浇水入口");
+    assert(info.includes("暂无可浇水次数"), "无次数时应显示提示");
+    assert(buttonByText(host, "浇水（暂无次数）"), "应有浇水按钮（当前无次数）");
+    assert(buttonByText(host, "去闪卡复习攒次数"), "应有去闪卡攒次数入口");
     const fertBtn = buttonByText(host, "做题施肥");
     assert(fertBtn, "应有做题施肥入口");
     assert(fertBtn.disabled === true, "浇水未解锁时施肥按钮应禁用");

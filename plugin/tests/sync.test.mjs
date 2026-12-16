@@ -3,7 +3,8 @@
  *
  * 守住在条：
  *   · 自动制卡（接入必选）：种下后把未绑定的词卡做成闪卡，只写卡包与插件数据，不碰用户笔记；
- *   · 闪卡答对（good/easy）= 浇水；again/hard = 努力不惩罚，只停枯、不浇水、不播动画；
+ *   · 闪卡答对（good/easy）= 攒一次浇水次数（不浇水、不播动画）；again/hard = 努力不惩罚，只停枯；
+ *   · 用户点浇水 useWater = 消耗一次次数 → water +1、播动画、记账本；
  *   · 词林做题答对 = 施肥；浇水未满时施肥无效；
  *   · 树的阶段只由 grow 双轨决定，事件里的旧 reps 一律不信。
  *
@@ -111,14 +112,15 @@ const setup = () => {
         },
         onProjection: () => fx.push(["render"]),
     };
+    let currentDay = "2026-12-16";
     const sync = createSync({
         store,
         api,
         getPanel: () => panel,
         showMessage: (msg) => fx.push(["msg", msg]),
-        today: () => "2026-12-16",
+        today: () => currentDay,
     });
-    return {store, api, sync, calls, fx};
+    return {store, api, sync, calls, fx, setDay: (d) => { currentDay = d; }};
 };
 
 await test("默认已是 flashcard 模式（接入必选，不是 legacy）", async () => {
@@ -148,15 +150,43 @@ await test("ensureBound 幂等：都已制卡则跳过", async () => {
     eq(calls, [], "不再调接口");
 });
 
-await test("闪卡 good：回查快照、浇水 +1、播浇水动画", async () => {
-    const {store, api, sync, fx} = setup();
+await test("闪卡 good：回查快照、攒一次浇水次数、不浇水不播动画", async () => {
+    const {store, sync, fx} = setup();
     await sync.bind({notify: false});
     fx.length = 0;
     const r = await sync.handleEvent({type: "3", card: {blockID: ID}});
-    eq(r.action, "water", "动作");
-    eq(store.data.cards[ID].grow.water, 1, "浇水 +1");
-    eq(store.data.ledger.water, 1, "账本 water");
-    assert(fx.some((x) => x[0] === "fx" && x[1] === "water"), "应播浇水动画");
+    eq(r.action, null, "攒次数不是浇水动作");
+    eq(r.banked, true, "攒了一次次数");
+    eq(store.data.cards[ID].grow.bank, 1, "bank +1");
+    eq(store.data.cards[ID].grow.water, 0, "water 不直接涨");
+    eq(store.data.ledger.water, 0, "账本不在攒次数时记");
+    assert(!fx.some((x) => x[0] === "fx"), "攒次数不播动画");
+    assert(fx.some((x) => x[0] === "render"), "仍重绘次数显示");
+});
+
+await test("手动浇水 useWater：消耗一次次数 → water +1、播动画、记账本", async () => {
+    const {store, sync, fx} = setup();
+    await sync.bind({notify: false});
+    await sync.handleEvent({type: "3", card: {blockID: ID}});  // 攒 1 次
+    eq(store.data.cards[ID].grow.bank, 1, "攒了 1 次");
+    fx.length = 0;
+    const r = sync.useWater(ID);
+    eq([r.action, r.counted], ["water", true], "浇水生效");
+    eq(store.data.cards[ID].grow.bank, 0, "次数消耗");
+    eq(store.data.cards[ID].grow.water, 1, "water +1");
+    eq(store.data.ledger.water, 1, "账本记账");
+    assert(fx.some((x) => x[0] === "fx" && x[1] === "water"), "播浇水动画");
+    assert(fx.some((x) => x[0] === "render"), "浇水后重绘");
+});
+
+await test("次数不足时 useWater 无效：不消耗、不播动画、不记账", async () => {
+    const {store, sync, fx} = setup();
+    await sync.bind({notify: false});
+    fx.length = 0;
+    const r = sync.useWater(ID);
+    eq([r.action, r.counted, r.reason], [null, false, "empty"], "无次数不可浇");
+    eq(store.data.ledger.water, 0, "不记账");
+    assert(!fx.some((x) => x[0] === "fx"), "不播动画");
 });
 
 await test("闪卡 again / hard：不浇水、不记账、不播动画，只停枯", async () => {
@@ -173,15 +203,21 @@ await test("闪卡 again / hard：不浇水、不记账、不播动画，只停�
     assert(store.data.cards[ID].grow.lastCare, "刷新 lastCare 停枯");
 });
 
-await test("同一天重复 good：浇水计数只加一次，动画照播、账本只记一次", async () => {
-    const {store, sync, fx} = setup();
+await test("同一天重复 good：次数只攒一次；攒的次数可以连浇、账本按天去重", async () => {
+    const {store, sync, fx, setDay} = setup();
     await sync.bind({notify: false});
     fx.length = 0;
     await sync.handleEvent({type: "3", card: {blockID: ID}});
     await sync.handleEvent({type: "3", card: {blockID: ID}});
-    eq(store.data.cards[ID].grow.water, 1, "浇水计数只加一次");
-    eq(store.data.ledger.water, 1, "账本只加一次");
-    eq(fx.filter((x) => x[0] === "fx" && x[1] === "water").length, 2, "动画播两次");
+    eq(store.data.cards[ID].grow.bank, 1, "同日只攒一次");
+    setDay("2026-12-17");
+    await sync.handleEvent({type: "3", card: {blockID: ID}});
+    eq(store.data.cards[ID].grow.bank, 2, "隔天再攒一次");
+    /* 连浇两次：water +2，但账本同卡同日只记一次 */
+    sync.useWater(ID, {quiet: true});
+    sync.useWater(ID, {quiet: true});
+    eq(store.data.cards[ID].grow.water, 2, "连浇两次 water +2");
+    eq(store.data.ledger.water, 1, "账本同日只记一次");
 });
 
 await test("词林做题施肥：浇水未满无效，满了才计数", async () => {
@@ -189,13 +225,17 @@ await test("词林做题施肥：浇水未满无效，满了才计数", async ()
     await sync.bind({notify: false});
     const blocked = sync.recordQuiz(ID, true, {quiet: true});
     eq([blocked.counted, blocked.reason], [false, "need-water"], "浇水未满施肥无效");
-    /* 浇三次水（不同日） */
+    /* 攒三次浇水次数（不同日），再连浇三次把 water 推到 3 */
+    const g = require(join(here, "..", "src", "growth.js"));
     ["2026-12-16", "2026-12-17", "2026-12-18"].forEach((d) => {
-        /* 直接调 growth 推进，避免事件里同日去重 */
         const c = store.data.cards[ID];
-        const g = require(join(here, "..", "src", "growth.js"));
-        store.data.cards[ID] = g.applyWater(c, d, NOW + ["16","17","18"].indexOf(d.slice(-2)) * DAY).card;
+        store.data.cards[ID] = g.bankWater(c, d, NOW).card;
     });
+    eq(store.data.cards[ID].grow.bank, 3, "攒了 3 次");
+    sync.useWater(ID, {quiet: true});
+    sync.useWater(ID, {quiet: true});
+    sync.useWater(ID, {quiet: true});
+    eq(store.data.cards[ID].grow.water, 3, "浇了 3 次");
     const ok = sync.recordQuiz(ID, true, {quiet: true});
     eq([ok.counted, ok.leveled, ok.action], [true, true, "fert"], "施肥生效并升阶段");
     eq(store.data.cards[ID].stage, "幼苗", "升到幼苗");
@@ -214,9 +254,11 @@ await test("做题答错：不惩罚、只停枯，不施肥", async () => {
 await test("冷对账：闪卡被删的卡 fc 清空，但成长进度不回退", async () => {
     const {store, api, sync, fx} = setup();
     await sync.bind({notify: false});
-    /* 先浇一次水留下成长进度 */
+    /* 攒一次次数并浇下去，留下成长进度 */
     await sync.handleEvent({type: "3", card: {blockID: ID}});
+    sync.useWater(ID, {quiet: true});
     const water = store.data.cards[ID].grow.water;
+    eq(water, 1, "确实浇过一次");
     api.setSnapshot({blocks: [{id: ID, riffCardID: "", riffCard: null}]});
     fx.length = 0;
     const r = await sync.syncAll();

@@ -174,9 +174,9 @@ const createPanel = (ctx) => {
                 g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
                     : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
         }
-        /* 接入闪卡是必选项：浇水走闪卡、施肥走词林做题，状态栏说清双轨口径。 */
+        /* 接入闪卡是必选项：闪卡攒浇水次数、用户手动浇、做题施肥。 */
         statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",
-            fcOn() ? "闪卡浇水 · 做题施肥" : "闪卡待接入"));
+            fcOn() ? "闪卡攒水 · 手动浇水 · 做题施肥" : "闪卡待接入"));
         /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：
            点这一下才切到预览页，再点「确认种下」才写盘。 */
         if (newHint && pending && !scanning) {
@@ -565,7 +565,8 @@ const createPanel = (ctx) => {
         const grow = growth.progressOf(card.grow);
         const waterLine = grow.mature
             ? "已成材，无需再浇"
-            : ("浇水 " + grow.water + " / " + grow.waterNeed + "（闪卡答对一次浇一次）");
+            : ("浇水 " + grow.water + " / " + grow.waterNeed
+                + (grow.bank > 0 ? " · 可浇 " + grow.bank + " 次" : " · 暂无可浇水次数"));
         const fertLine = grow.mature
             ? "已成材，无需再施"
             : (grow.unlocked
@@ -641,12 +642,39 @@ const createPanel = (ctx) => {
 
         const own = cards().source === "garden";
         if (fcOn()) {
-            /* 浇水 = 思源闪卡答对（good/easy），again/hard 是努力不惩罚、只停枯。 */
-            const go = h("button", "wf-btn wf-btn--primary", "去闪卡复习（浇水）");
+            /* 浇水 = 玩家手动动作：消耗一次 waterBank → 播洒水壶动画 → water +1。
+               次数来自闪卡答对攒的余额，同日同卡只攒一次。 */
+            const canWater = own && !grow.mature && grow.bank > 0 && !!flashcard;
+            const water = h("button", "wf-btn wf-btn--primary",
+                grow.mature ? "已成材" : (grow.bank > 0 ? "浇水（可用 " + grow.bank + " 次）" : "浇水（暂无次数）"));
+            water.type = "button";
+            water.disabled = !canWater;
+            water.title = !own
+                ? "示例词表没有对应闪卡 —— 先种下自己的词"
+                : (grow.mature
+                    ? "这棵树已经成材，不用再浇"
+                    : (grow.bank > 0
+                        ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡答对后获得"
+                        : "没有可浇水次数 —— 先去思源闪卡复习，答对会给这棵树攒次数"));
+            water.addEventListener("click", () => {
+                /* sync 默认会先重绘（onProjection）再播动画（flashFx），顺序已保证。 */
+                const r = flashcard && flashcard.useWater(card.id);
+                if (!r || !r.counted) {
+                    showMessage(r && r.reason === "mature" ? "这棵树已经成材" : "没有可浇水次数，先去闪卡复习攒次数", 5000, "info");
+                    return;
+                }
+                if (r.leveled) {
+                    showMessage("这棵树长成了「" + growth.stageName(r.card && r.card.grow) + "」！", 4000, "info");
+                }
+            });
+            actions.appendChild(water);
+
+            /* 去闪卡复习：攒浇水次数的入口（答对 good/easy 给这棵树 +1 次）。 */
+            const go = h("button", "wf-btn", "去闪卡复习攒次数");
             go.type = "button";
             go.disabled = !own;
             go.title = own
-                ? "打开思源闪卡复习；答对一次给这棵树浇一次水"
+                ? "打开思源闪卡复习；答对一次给这棵树攒一次浇水次数（同日只攒一次）"
                 : "示例词表没有对应闪卡 —— 先种下自己的词";
             go.addEventListener("click", () => {
                 const bar = (typeof document !== "undefined" && document.getElementById)
@@ -659,7 +687,7 @@ const createPanel = (ctx) => {
             });
             actions.appendChild(go);
 
-            /* 施肥 = 词林自己出题（填空 / 选择），答对一次施一次肥；浇水未满则先提示浇水。 */
+            /* 施肥 = 词林自己出题（填空 / 选择），答对一次施一次肥；浇水进度未满则先提示浇水。 */
             const fert = h("button", "wf-btn", grow.mature ? "已施肥满" : "做题施肥");
             fert.type = "button";
             fert.disabled = !own || grow.mature || !grow.unlocked;
@@ -669,10 +697,10 @@ const createPanel = (ctx) => {
                     ? "这棵树已经成材"
                     : (grow.unlocked
                         ? "用词林的填空题复习，答对一次给这棵树施一次肥"
-                        : "先用闪卡浇满 " + grow.waterNeed + " 次水，才解锁施肥"));
+                        : "先用闪卡攒次数、把这棵树浇满 " + grow.waterNeed + " 次水，才解锁施肥"));
             fert.addEventListener("click", () => {
                 if (!grow.unlocked) {
-                    showMessage("先去闪卡把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");
+                    showMessage("先去闪卡攒次数、把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");
                     return;
                 }
                 startReview(card, "fert");
@@ -959,7 +987,7 @@ const createPanel = (ctx) => {
             }
             if (!out.counted) {
                 return e.reason === "need-water"
-                    ? "先去闪卡把这棵树的水浇满，才能施肥 —— 这次先记下这份努力。"
+                    ? "先用闪卡攒次数、把这棵树浇满 " + e.waterNeed + " 次水，才能施肥 —— 这次先记下这份努力。"
                     : "今天这一项已经做过了，明天再来 —— 树今天不会变。";
             }
             return "答对了 —— 施肥 +1，攒够就会长到下一阶段。";

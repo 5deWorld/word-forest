@@ -2,9 +2,10 @@
  * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。
  *
  * 双轨成长（用户 2026-12-16 定，接入闪卡是必选项）：
- *   · 浇水 = 闪卡答对（good / easy）→ growth.applyWater；
+ *   · 闪卡答对（good / easy）→ growth.bankWater 攒一次浇水次数（不播动画、不直接长树）；
+ *   · 浇水 = 用户在详情页点「浇水」→ useWater 消耗一次次数 → 播洒水壶动画、树 water +1；
  *   · 施肥 = 词林自己做题答对 → growth.applyFert；
- *   · again / hard 是努力，不计数、不惩罚，只停枯（growth.touch）；
+ *   · again / hard 是努力，不攒次数、不惩罚，只停枯（growth.touch）；
  *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。
  *
  * 三件事：
@@ -17,7 +18,7 @@
 const {
     newFc, snapshotMap, project, ratingOf,
 } = require("./flashcard.js");
-const {growOf, applyToCard, applyWater, applyFert, touch} = require("./growth.js");
+const {growOf, applyToCard, bankWater, useWater, applyFert, touch} = require("./growth.js");
 
 /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */
 const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
@@ -186,7 +187,8 @@ const createSync = (ctx) => {
 
     /**
      * click-flashcard-action 事件处理器。
-     * 只用评分决定浇水 / 停枯，阶段交给 growth；快照只刷新 fc 展示数据。
+     * 闪卡答对 = 给这棵树攒一次浇水次数（不播动画）；again/hard 只停枯。
+     * 真正的浇水由 useWater() 在用户点按钮时执行。快照只刷新 fc 展示数据。
      */
     const handleEvent = (detail) => {
         if (!isOn() || !detail) {
@@ -202,16 +204,12 @@ const createSync = (ctx) => {
             if (!fresh) {
                 return null;
             }
-            let action = null;
             let outcome;
             if (rating === "good" || rating === "easy") {
-                outcome = applyWater(fresh, day(), now);
-                action = "water";
-                if (outcome.counted) {
-                    addLedger("water", id);
-                }
+                /* 攒一次浇水次数，同日同卡去重；不记账本（浇水时才记）、不播动画。 */
+                outcome = bankWater(fresh, day(), now);
             } else if (rating === "again" || rating === "hard") {
-                /* 努力不惩罚：只停枯，不浇水、不播动画。 */
+                /* 努力不惩罚：只停枯，不攒次数、不播动画。 */
                 outcome = touch(fresh, now);
             } else {
                 /* 翻面 / 跳过：不碰这棵树。 */
@@ -220,15 +218,12 @@ const createSync = (ctx) => {
             if (outcome) {
                 store.data.cards[id] = outcome.card;
             }
-            /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。 */
+            /* 只重绘（更新次数显示）；攒次数不播动画，浇水动作才是动画触发点。 */
             callPanel("onProjection");
-            if (action) {
-                callPanel("flashFx", action);
-            }
             return store.save().then(() => ({
-                action,
+                action: null,
                 rating,
-                leveled: !!(outcome && outcome.leveled),
+                banked: !!(outcome && outcome.counted),
                 reason: outcome ? outcome.reason : null,
                 card: outcome ? outcome.card : fresh,
             }));
@@ -236,6 +231,41 @@ const createSync = (ctx) => {
             showMessage("闪卡联动失败：" + e.message, 6000, "error");
             return null;
         });
+    };
+
+    /**
+     * 用户手动浇水：消耗一次 waterBank → water +1 → 可能升级，播洒水壶动画、记账本。
+     * 返回 null 表示不能浇（次数不足 / 成材 / 未接入）。
+     * @param {string} id 词卡 ID
+     * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。
+     */
+    const useWaterFor = (id, opts) => {
+        if (!isOn()) {
+            return null;
+        }
+        const card = store.data.cards[id];
+        if (!card) {
+            return null;
+        }
+        const outcome = useWater(card, Date.now());
+        if (!outcome.counted) {
+            return {action: null, counted: false, reason: outcome.reason, card: outcome.card};
+        }
+        store.data.cards[id] = outcome.card;
+        addLedger("water", id);
+        if (!opts || !opts.quiet) {
+            /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。 */
+            callPanel("onProjection");
+            callPanel("flashFx", "water");
+        }
+        store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
+        return {
+            action: "water",
+            counted: true,
+            leveled: outcome.leveled,
+            reason: outcome.reason,
+            card: outcome.card,
+        };
     };
 
     /**
@@ -280,7 +310,7 @@ const createSync = (ctx) => {
         };
     };
 
-    return {isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent, recordQuiz, addLedger, cardIds};
+    return {isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent, useWater: useWaterFor, recordQuiz, addLedger, cardIds};
 };
 
 module.exports = {createSync, DOC_ID_RE};

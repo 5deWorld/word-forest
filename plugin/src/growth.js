@@ -1,13 +1,16 @@
 /**
- * 双轨成长（纯函数）：闪卡复习 = 浇水，词林做题 = 施肥。
+ * 双轨成长（纯函数）：闪卡复习攒「浇水次数」，用户手动浇水；词林做题 = 施肥。
  *
  * 规则（用户 2026-12-16 定）：
- *   · 浇水来自思源闪卡答对（good / easy）；again / hard 是努力，不计数也不惩罚；
+ *   · 闪卡答对（good / easy）给**对应的树**攒一次浇水次数（waterBank +1，同日同卡只攒一次）；
+ *     again / hard 是努力，不攒次数也不惩罚；
+ *   · **浇水是玩家主动动作**：详情页点「浇水」消耗一次 waterBank → water +1，
+ *     播洒水壶动画；次数可累积，想一次浇几棵、一棵浇几次都由用户决定；
  *   · 施肥来自词林自带的做题（填空 / 选择），答对才计；
- *   · **浇水满本阶段门槛才解锁施肥**，浇水与施肥都满才升下一阶段；
+ *   · **浇水进度满本阶段门槛才解锁施肥**，浇水与施肥都满才升下一阶段；
  *   · 门槛递进：发芽→幼苗 3 浇 1 施；幼苗→小树 5 浇 2 施；小树→成材 8 浇 3 施；成材封顶。
  *
- * 两张进度条互相独立累计，同一天同一张卡各只计一次（防连刷，练习照做但计数不涨）。
+ * 攒次数按「同日同卡」去重（防连刷闪卡）；消耗次数不去重——攒了几次就能浇几次。
  * 树的形态（stage / leafTier）只由 grow.stage 决定 —— 不再由闪卡的 S 投影驱动。
  * 枯萎只跟「多久没照料」有关：浇水 / 施肥 / 停枯（again/hard）都会刷新 lastCare。
  *
@@ -32,7 +35,10 @@ const newGrow = () => ({
     stage: 0,
     water: 0,
     fert: 0,
-    lastWaterDay: "",
+    /** 可浇水次数：闪卡答对攒的余额，用户点「浇水」消耗一次。 */
+    bank: 0,
+    lastBankDay: "",   // 攒次数的同日去重（防连刷闪卡）
+    lastWaterDay: "",  // 浇水的同日去重（远期自研 SRS 才用；消耗次数模式不去重）
     lastFertDay: "",
     lastCare: "",
 });
@@ -60,6 +66,7 @@ const progressOf = (grow) => {
         stage: clampStage(g.stage),
         water: g.water | 0,
         fert: g.fert | 0,
+        bank: g.bank | 0,
         waterNeed: need ? need.water : 0,
         fertNeed: need ? need.fert : 0,
         unlocked: !!need && g.water >= need.water,
@@ -94,6 +101,47 @@ const applyToCard = (card, grow, nowMs) => {
 };
 
 /**
+ * 闪卡答对 → 给这棵树攒一次浇水次数（当前实现）。
+ * 同日同卡只攒一次（防连刷闪卡）；刷新 lastCare（来复习就是照料）。
+ * 注意：只攒次数，不改 water、不升阶段、不播动画——浇水动作由用户手动触发。
+ */
+const bankWater = (card, today, nowMs) => {
+    const g = growOf(card);
+    const now = typeof nowMs === "number" ? nowMs : Date.now();
+    const next = Object.assign({}, g, {lastCare: new Date(now).toISOString()});
+    let counted = false;
+    let reason = "ok";
+    if (isMature(g)) {
+        reason = "mature";
+    } else if (g.lastBankDay === today) {
+        reason = "today";
+    } else {
+        next.bank = (g.bank | 0) + 1;
+        next.lastBankDay = today;
+        counted = true;
+    }
+    return {card: applyToCard(card, next, now), grow: next, counted, reason, leveled: false};
+};
+
+/**
+ * 用户手动浇水 → 消耗一次 waterBank：water +1、刷新 lastCare、可能升阶段。
+ * bank 为 0 时不计数（动画由 UI 决定是否播），成材后不可再浇。
+ * 消耗不去重：攒了 N 次就能浇 N 次。
+ */
+const useWater = (card, nowMs) => {
+    const g = growOf(card);
+    if ((g.bank | 0) <= 0 || isMature(g)) {
+        const reason = isMature(g) ? "mature" : "empty";
+        return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason};
+    }
+    return settle(card, (next) => {
+        next.bank = (next.bank | 0) - 1;
+        next.water = (next.water | 0) + 1;
+        return {counted: true, reason: "ok"};
+    }, "", nowMs);
+};
+
+/**
  * 记一次「照料」：刷新 lastCare（停枯），必要时升阶段。
  * 浇水 / 施肥都要走这里；again / hard 只走 touch（停枯不计数）。
  */
@@ -124,8 +172,9 @@ const settle = (card, mutate, today, nowMs) => {
 };
 
 /**
- * 浇水（闪卡答对 good/easy）：浇水进度 +1（同日去重）。
- * 同日 / 成材时 counted=false，但仍刷新 lastCare 停枯。
+ * 【远期自研 SRS 用】直接浇水：water 进度 +1（同日去重）。
+ * 当前主路径不用这个——闪卡答对改走 bankWater 攒次数、用户点浇水走 useWater。
+ * 留着供后期恢复 srs 模式时调用。
  */
 const applyWater = (card, today, nowMs) => settle(card, (g, need, day) => {
     if (g.lastWaterDay === day) {
@@ -163,5 +212,6 @@ const touch = (card, nowMs) => {
 module.exports = {
     DAY_MS, STAGES, LEAF_TIERS, STEPS, GRACE_DAYS,
     newGrow, growOf, clampStage, stageName, leafTierOf, isMature,
-    needOf, progressOf, overdueOf, applyToCard, applyWater, applyFert, touch,
+    needOf, progressOf, overdueOf, applyToCard,
+    bankWater, useWater, applyWater, applyFert, touch,
 };

@@ -79,6 +79,14 @@ const migrate = (saved) => {
             }
             if (!c.grow || typeof c.grow !== "object") {
                 c.grow = newGrow();
+            } else {
+                /* v4 → 4.x：给已有的 grow 补新增字段（可浇水次数），只补缺不覆盖。 */
+                const fresh = newGrow();
+                Object.keys(fresh).forEach((k) => {
+                    if (c.grow[k] === undefined) {
+                        c.grow[k] = fresh[k];
+                    }
+                });
             }
         }
     });
