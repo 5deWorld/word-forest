@@ -71,7 +71,7 @@ core.STAGES.forEach((s) => {
  * @property {number}   fn         特殊词形栏：名词条数 → 梅花
  * @property {number}   fv         特殊词形栏：动词条数 → 蝶形花
  * @property {number}   fo         特殊词形栏：其他条数 → 铃形花
- * @property {string}   stage      生长阶段：发芽 / 幼苗 / 小树 / 成材
+ * @property {string}   stage      生长阶段：发芽 / 幼苗 / 小树 / 大树 / 成材
  * @property {string}   leafTier   叶量档：zero / sparse / normal / dense / full
  * @property {number}   overdue    逾期比例（逾期天数 ÷ 应复习间隔），≥ 1 即枯萎
  */
@@ -170,7 +170,7 @@ const sampleCards = () => core.WORDS.map((w, i) => {
         card.stage = "发芽";
         card.leafTier = "zero";
     } else {
-        card.stage = d.g < 0.35 ? "幼苗" : d.g < 0.6 ? "小树" : "成材";
+        card.stage = d.g < 0.35 ? "幼苗" : d.g < 0.6 ? "小树" : d.g < 0.85 ? "大树" : "成材";
         card.leafTier = d.la <= 0.25 ? "sparse" : d.la <= 0.5 ? "normal" : d.la <= 0.75 ? "dense" : "full";
     }
     return card;

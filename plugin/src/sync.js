@@ -1,14 +1,14 @@
 /**
  * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。
  *
- * 双轨成长（用户 2026-12-16 定，接入闪卡是必选项）：
- *   · **任何一次闪卡评分** → growth.bankWater 攒一次浇水次数（不播动画、不直接长树），
+ * 双轨成长（用户 2026-12-17 定，接入闪卡是必选项）：
+ *   · **任何一次闪卡评分** → growth.bankWater 同时攒一次浇水次数和一次施肥次数（不播动画、不直接长树），
  *     并按掌握度调整本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2；
- *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够额度（不扣已有进度，重试不是惩罚）；
- *     每卡每天最多攒 3 次、额度最多囤 9 次（growth 里的上限）；
- *   · 浇水 = 用户在详情页点「浇水」→ useWater 消耗一次次数 → 播洒水壶动画、树 water +1；
- *     一天可浇多次，每卡每天最多 3 次（growth 里的上限）；
- *   · 施肥 = 词林自己做题答对 → growth.applyFert（浇水满有效门槛才解锁）；
+ *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够次数（不扣已有进度，重试不是惩罚）；
+ *     两种次数都没有上限：同日想攒几次攒几次、库存不封顶；
+ *   · **浇水两条路**：答题浇水 = 词林内置出题答对 → growth.quizWater 立刻 water +1（每天最多 3 次）；
+ *     次数浇水 = 用户点按钮 → growth.useWater 消耗一次 bank（无上限）；两条都播洒水壶动画；
+ *   · **施肥** = 用户点按钮 → growth.applyFert 消耗一次 fertBank（浇水满有效门槛才解锁，无上限）；
  *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。
  *
  * 三件事：
@@ -26,7 +26,7 @@
 const {
     newFc, snapshotMap, project, eventRatingOf,
 } = require("./flashcard.js");
-const {growOf, applyToCard, bankWater, useWater, applyFert, touch} = require("./growth.js");
+const {growOf, applyToCard, bankWater, quizWater, useWater, applyFert} = require("./growth.js");
 const {findDeckCard, buildPinCard, PIN_TTL_MS} = require("./pin.js");
 
 /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */
@@ -239,7 +239,7 @@ const createSync = (ctx) => {
         return applyToCard(Object.assign({}, card, {fc}), card.grow, t);
     };
 
-    /** 账本按有效动作累计（一天浇多次就记多次）；每日上限由 growth 把关，账本不再按天去重。 */
+    /** 账本按有效动作累计（浇几次记几次）；次数由 growth 管，账本不做按天去重。 */
     const addLedger = (action) => {
         const led = store.data.ledger;
         const key = action === "fert" ? "fert" : "water";
@@ -380,8 +380,8 @@ const createSync = (ctx) => {
     };
 
     /**
-     * 用户手动浇水：消耗一次 bank → water +1 → 可能升级，播洒水壶动画、记账本。
-     * 一天可浇多次，但受 growth 的每日上限约束；返回 null 表示未接入闪卡。
+     * 次数浇水（按钮二）：消耗一次 bank → water +1 → 可能升级，播洒水壶动画、记账本。
+     * 次数没有上限，攒几次就能连浇几次；返回 null 表示未接入闪卡。
      * @param {string} id 词卡 ID
      * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。
      */
@@ -415,12 +415,12 @@ const createSync = (ctx) => {
     };
 
     /**
-     * 词林做题答题回传（施肥路径）。
+     * 答题浇水（按钮一）：词林内置出题，答对立刻 water +1（每天最多 3 次），答错不浇、不占名额。
      * @param {string} id 词卡 ID
      * @param {boolean} correct 是否答对
      * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。
      */
-    const recordQuiz = (id, correct, opts) => {
+    const quizWaterFor = (id, correct, opts) => {
         if (!isOn()) {
             return null;
         }
@@ -429,16 +429,13 @@ const createSync = (ctx) => {
             return null;
         }
         const now = Date.now();
-        const outcome = correct
-            ? applyFert(card, day(), now)
-            : touch(card, now);   /* 答错不惩罚，只算来照看过 */
+        /* 答错只 touch 停枯；答对走 quizWater（含每天 3 次上限）。 */
+        const outcome = quizWater(card, correct, day(), now);
         store.data.cards[id] = outcome.card;
         let action = null;
-        if (correct) {
-            action = "fert";
-            if (outcome.counted) {
-                addLedger("fert");
-            }
+        if (outcome.counted) {
+            action = "water";
+            addLedger("water");
         }
         if (!opts || !opts.quiet) {
             callPanel("onProjection");
@@ -450,6 +447,40 @@ const createSync = (ctx) => {
         return {
             action,
             counted: outcome.counted,
+            leveled: outcome.leveled,
+            reason: outcome.reason,
+            card: outcome.card,
+        };
+    };
+
+    /**
+     * 施肥（施肥按钮）：消耗一次 fertBank（闪卡评分攒的施肥次数）→ fert +1。
+     * 浇水满门槛才解锁；次数无上限。与答题无关，故不需要 correct 参数。
+     * @param {string} id 词卡 ID
+     * @param {{quiet?: boolean}} opts
+     */
+    const useFertFor = (id, opts) => {
+        if (!isOn()) {
+            return null;
+        }
+        const card = store.data.cards[id];
+        if (!card) {
+            return null;
+        }
+        const outcome = applyFert(card, day(), Date.now());
+        if (!outcome.counted) {
+            return {action: null, counted: false, reason: outcome.reason, card: outcome.card};
+        }
+        store.data.cards[id] = outcome.card;
+        addLedger("fert");
+        if (!opts || !opts.quiet) {
+            callPanel("onProjection");
+            callPanel("flashFx", "fert");
+        }
+        store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
+        return {
+            action: "fert",
+            counted: true,
             leveled: outcome.leveled,
             reason: outcome.reason,
             card: outcome.card,
@@ -576,6 +607,13 @@ const createSync = (ctx) => {
             }
             const deckName = cfg().deckName;
             if (await isV2()) {
+                /* 强化会话仍受卡片状态过滤，而 openTab 不透传 include 开关。
+                   先按内核同款口径预检，取不到就别开空会话（否则用户只看到
+                   「当前学习范围内暂无可复习卡片」，不知道这张卡被埋了/暂停了）。 */
+                const eligible = await reviewEligibility(info.cardID);
+                if (eligible === "inactive" || eligible === "none") {
+                    return {ok: false, reason: eligible, cardID: info.cardID, deckID};
+                }
                 ctx.openTab({
                     card: {
                         type: "all",
@@ -600,6 +638,58 @@ const createSync = (ctx) => {
             pin = null;
             showMessage("打开闪卡复习失败：" + e.message, 6000, "error");
             return {ok: false, reason: "error", message: e.message};
+        }
+    };
+
+    /**
+     * 预检：这张 V2 卡此刻能不能被「强化复习」会话取到。
+     *
+     * 内核的强化会话（`StartStudySession`，kernel/flashcard/session.go）跳过每日额度与到期限制，
+     * 但仍按卡片状态过滤：暂停 / 埋藏 / 搁置 / editLater / 未解决冲突的卡都被挡在队列外。
+     * 而插件 openTab 不透传 includeSuspended / includeBuried / includePaused，于是这张卡一旦
+     * 处于这些状态，强化会话队列就是空的 —— 前端显示「当前学习范围内暂无可复习卡片」。
+     *
+     * 所以照抄内核 `flashcardV2ReinforcementAvailability`（app/src/card/flashcardV2ReinforceScope.ts）
+     * 的判定口径：先按正常状态查一次，取不到再放开状态查一次。
+     *   · "available" → 能取到，照常开会话；
+     *   · "inactive"  → 卡在，但被暂停/埋藏/搁置，需要用户先在闪卡管理里恢复；
+     *   · "none"      → 卡根本取不到（editLater / 冲突 / 生成中），同样给明确提示。
+     *
+     * 接口不存在 / 报错（老内核、查询语法漂移）时一律返回 "unknown" —— 放行原行为，
+     * 宁可偶尔开空会话，也不能因为预检失败就挡住正常复习。
+     */
+    const reviewEligibility = async (cardID) => {
+        if (!cardID || typeof api.queryFlashcards !== "function") {
+            return "unknown";
+        }
+        /* 与内核同款查询：editLater == false 且 cardID in [这一张]。 */
+        const query = {
+            version: 1,
+            root: {operator: "and", children: [
+                {operator: "predicate", field: "editLater", comparator: "equal", value: false},
+                {operator: "predicate", field: "cardID", comparator: "in", value: [cardID]},
+            ]},
+        };
+        const hasCards = async (includeInactive) => {
+            const data = await api.queryFlashcards(query, {
+                now: Date.now(),
+                limit: 1,
+                includeBuried: includeInactive,
+                includeSuspended: includeInactive,
+                includePaused: includeInactive,
+            });
+            return !!(data && Array.isArray(data.cards) && data.cards.length > 0);
+        };
+        try {
+            if (await hasCards(false)) {
+                return "available";
+            }
+            if (await hasCards(true)) {
+                return "inactive";
+            }
+            return "none";
+        } catch (e) {
+            return "unknown";
         }
     };
 
@@ -628,8 +718,9 @@ const createSync = (ctx) => {
 
     return {
         isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent,
-        useWater: useWaterFor, recordQuiz, addLedger, cardIds,
-        reviewCard, openDeck, takePin, hasPin, armSelfTest, destroy,
+        quizWater: quizWaterFor, useWater: useWaterFor, useFert: useFertFor,
+        addLedger, cardIds,
+        reviewCard, openDeck, reviewEligibility, takePin, hasPin, armSelfTest, destroy,
     };
 };
 

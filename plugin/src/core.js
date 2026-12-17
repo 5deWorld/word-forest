@@ -1224,6 +1224,7 @@ const LADDER=[
   {name:'发芽',growth:0.0,leafAmount:0,wither:0},
   {name:'幼苗',growth:0.22,leafAmount:0.25,wither:0},
   {name:'小树',growth:0.5,leafAmount:0.5,wither:0},
+  {name:'大树',growth:0.75,leafAmount:0.75,wither:0},
   {name:'成材',growth:1,leafAmount:1,wither:0},
   {name:'逾期',growth:0.8,leafAmount:0.75,wither:0.45},
   {name:'枯萎',growth:0.8,leafAmount:0.75,wither:1}
@@ -1232,6 +1233,7 @@ const STAGES=[
   {name:'发芽',growth:0.0,leafAmount:0},
   {name:'幼苗',growth:0.22,leafAmount:0.25},
   {name:'小树',growth:0.5,leafAmount:0.5},
+  {name:'大树',growth:0.75,leafAmount:0.75},
   {name:'成材',growth:1,leafAmount:1}
 ];
 const LEAF_STEPS=[['零',0],['稀疏',0.25],['正常',0.5],['茂密',0.75],['满冠',1]];
@@ -1245,6 +1247,7 @@ function stageName(p){
   if(p.wither>0.2)return'逾期';
   if(p.growth<0.35)return'幼苗';
   if(p.growth<0.6)return'小树';
+  if(p.growth<0.85)return'大树';
   return'成材';
 }
 function viewDetail(S){

@@ -35,99 +35,113 @@
 
     /* ==================== src/api.js ==================== */
     __mods["api.js"] = function (module, exports, require) {
-        /**
-         * 思源内核接口的薄封装。
-         *
-         * 对用户笔记**只读不写**；唯一的写操作是闪卡卡包（建卡包 / 制卡 / 移除），
-         * 而且只由用户点按钮触发，绝不写用户笔记正文。见《词林-闪卡成长方案》§2.3。
-         *
-         * 统一走 fetchSyncPost：它返回 Promise，错误由我们自己处理，
-         * 不弹思源自带的错误提示（process 传 false），免得同一个错误弹两遍。
-         */
-        const {fetchSyncPost} = require("siyuan");
-        
-        /** 调一次内核接口；code !== 0 视为失败并抛错。 */
-        const post = async (url, data) => {
-            const res = await fetchSyncPost(url, data || {}, undefined, false);
-            if (!res || res.code !== 0) {
-                throw new Error((res && res.msg) || (url + " 调用失败"));
-            }
-            return res.data;
-        };
-        
-        module.exports = {
-            post,
-        
-            /** 笔记本列表 → [{id, name, closed, sortMode, icon}] */
-            lsNotebooks: () => post("/api/notebook/lsNotebooks"),
-        
-            /**
-             * 某路径下的文档 → {box, path, files: [{id, name, path, subFileCount, icon, ...}]}
-             * 思源里「文件夹」就是带子文档的文档，递归时把子文档的 path 再传进来即可。
-             */
-            listDocsByPath: (notebook, path) => post("/api/filetree/listDocsByPath", {
-                notebook,
-                path: path || "/",
-            }),
-        
-            /** 文档内容（kramdown） */
-            getBlockKramdown: (id) => post("/api/block/getBlockKramdown", {id}),
-        
-            /** 文档信息（标题、标签、块数等） */
-            getDocInfo: (id) => post("/api/block/getDocInfo", {id}),
-        
-            /** 反向链接（果实的来源：每引用一次结一颗） */
-            getBacklinkDoc: (id) => post("/api/ref/getBacklinkDoc", {id}),
-        
-            /** 按标签搜块（词性/*、语源/*、词缀/* 都走这里） */
-            searchTag: (keyword) => post("/api/search/searchTag", {keyword}),
-        
-            /**
-             * 跑一条 SQL（只读）。解析器靠它批量取数 —— 逐篇 getBlockKramdown 要几百次请求，
-             * 一次 SQL 能把整片词林的块全拉回来。
-             *
-             * 注意：内核默认最多返回 500 行（响应里 truncated=true），要更多得自己在语句里写 LIMIT。
-             */
-            sql: (stmt) => post("/api/query/sql", {stmt}),
-        
-            /* ---------- 闪卡（思源 3.8.x 起就有，3.9.0 仍保留） ---------- */
-        
-            /** 列出全部卡包 → [{id, name, size, created, updated}] */
-            getRiffDecks: () => post("/api/riff/getRiffDecks", {}),
-        
-            /** 建专属卡包 → {id, name, size} */
-            createRiffDeck: (name) => post("/api/riff/createRiffDeck", {name}),
-        
-            /** 批量制卡：blockIDs 就是词卡文档 ID → {id, name, size} */
-            addRiffCards: (deckID, blockIDs) => post("/api/riff/addRiffCards", {deckID, blockIDs}),
-        
-            /** 从卡包移除闪卡（需用户确认后调用，删卡不可逆） */
-            removeRiffCards: (deckID, blockIDs) => post("/api/riff/removeRiffCards", {deckID, blockIDs}),
-        
-            /**
-             * 按卡包分页列卡（**快照与钉卡的唯一数据源**）
-             * → {blocks: [{id, riffCardID, riffCard: {due, reps, lapses, state, lastReview}}], total, pageCount}
-             *
-             * 为什么不用 `/api/riff/getRiffCardsByBlockIDs`：内核那个接口只读**内置卡包**
-             * （kernel/model/flashcard.go 的 GetFlashcardsByBlockIDs 用的是 Decks[builtinDeckID]），
-             * 而词林的卡全在「词林」卡包里 —— 用它取快照永远取不到东西。
-             *
-             * page 从 1 开始（内核不校验，page=0 会越界）；pageSize 不传时内核默认 20。
-             */
-            getRiffCards: (deckID, page, pageSize) => post("/api/riff/getRiffCards", {
-                id: deckID,
-                page: page || 1,
-                pageSize: pageSize || 200,
-            }),
-        
-            /**
-             * 3.9.0 起：查闪卡 V2 迁移状态 → {state, ...}。
-             *
-             * state="active"（另有 preparing / legacy_diverged）表示内核已切到 V2 会话，
-             * 旧 riff 接口由兼容层代理、`updateCards` 钩子与 `click-flashcard-action` 都不再走。
-             * 3.8.x 没有这个接口，调用会失败 —— 调用方据此回退到旧的钉卡路径。
-             */
-            getFlashcardMigrationStatus: () => post("/api/flashcard/getMigrationStatus", {}),
+        /**        
+         * 思源内核接口的薄封装。        
+         *        
+         * 对用户笔记**只读不写**；唯一的写操作是闪卡卡包（建卡包 / 制卡 / 移除），        
+         * 而且只由用户点按钮触发，绝不写用户笔记正文。见《词林-闪卡成长方案》§2.3。        
+         *        
+         * 统一走 fetchSyncPost：它返回 Promise，错误由我们自己处理，        
+         * 不弹思源自带的错误提示（process 传 false），免得同一个错误弹两遍。        
+         */        
+        const {fetchSyncPost} = require("siyuan");        
+                
+        /** 调一次内核接口；code !== 0 视为失败并抛错。 */        
+        const post = async (url, data) => {        
+            const res = await fetchSyncPost(url, data || {}, undefined, false);        
+            if (!res || res.code !== 0) {        
+                throw new Error((res && res.msg) || (url + " 调用失败"));        
+            }        
+            return res.data;        
+        };        
+                
+        module.exports = {        
+            post,        
+                
+            /** 笔记本列表 → [{id, name, closed, sortMode, icon}] */        
+            lsNotebooks: () => post("/api/notebook/lsNotebooks"),        
+                
+            /**        
+             * 某路径下的文档 → {box, path, files: [{id, name, path, subFileCount, icon, ...}]}        
+             * 思源里「文件夹」就是带子文档的文档，递归时把子文档的 path 再传进来即可。        
+             */        
+            listDocsByPath: (notebook, path) => post("/api/filetree/listDocsByPath", {        
+                notebook,        
+                path: path || "/",        
+            }),        
+                
+            /** 文档内容（kramdown） */        
+            getBlockKramdown: (id) => post("/api/block/getBlockKramdown", {id}),        
+                
+            /** 文档信息（标题、标签、块数等） */        
+            getDocInfo: (id) => post("/api/block/getDocInfo", {id}),        
+                
+            /** 反向链接（果实的来源：每引用一次结一颗） */        
+            getBacklinkDoc: (id) => post("/api/ref/getBacklinkDoc", {id}),        
+                
+            /** 按标签搜块（词性/*、语源/*、词缀/* 都走这里） */        
+            searchTag: (keyword) => post("/api/search/searchTag", {keyword}),        
+                
+            /**        
+             * 跑一条 SQL（只读）。解析器靠它批量取数 —— 逐篇 getBlockKramdown 要几百次请求，        
+             * 一次 SQL 能把整片词林的块全拉回来。        
+             *        
+             * 注意：内核默认最多返回 500 行（响应里 truncated=true），要更多得自己在语句里写 LIMIT。        
+             */        
+            sql: (stmt) => post("/api/query/sql", {stmt}),        
+                
+            /* ---------- 闪卡（思源 3.8.x 起就有，3.9.0 仍保留） ---------- */        
+                
+            /** 列出全部卡包 → [{id, name, size, created, updated}] */        
+            getRiffDecks: () => post("/api/riff/getRiffDecks", {}),        
+                
+            /** 建专属卡包 → {id, name, size} */        
+            createRiffDeck: (name) => post("/api/riff/createRiffDeck", {name}),        
+                
+            /** 批量制卡：blockIDs 就是词卡文档 ID → {id, name, size} */        
+            addRiffCards: (deckID, blockIDs) => post("/api/riff/addRiffCards", {deckID, blockIDs}),        
+                
+            /** 从卡包移除闪卡（需用户确认后调用，删卡不可逆） */        
+            removeRiffCards: (deckID, blockIDs) => post("/api/riff/removeRiffCards", {deckID, blockIDs}),        
+                
+            /**        
+             * 按卡包分页列卡（**快照与钉卡的唯一数据源**）        
+             * → {blocks: [{id, riffCardID, riffCard: {due, reps, lapses, state, lastReview}}], total, pageCount}        
+             *        
+             * 为什么不用 `/api/riff/getRiffCardsByBlockIDs`：内核那个接口只读**内置卡包**        
+             * （kernel/model/flashcard.go 的 GetFlashcardsByBlockIDs 用的是 Decks[builtinDeckID]），        
+             * 而词林的卡全在「词林」卡包里 —— 用它取快照永远取不到东西。        
+             *        
+             * page 从 1 开始（内核不校验，page=0 会越界）；pageSize 不传时内核默认 20。        
+             */        
+            getRiffCards: (deckID, page, pageSize) => post("/api/riff/getRiffCards", {        
+                id: deckID,        
+                page: page || 1,        
+                pageSize: pageSize || 200,        
+            }),        
+                
+            /**        
+             * 3.9.0 起：查闪卡 V2 迁移状态 → {state, ...}。        
+             *        
+             * state="active"（另有 preparing / legacy_diverged）表示内核已切到 V2 会话，        
+             * 旧 riff 接口由兼容层代理、`updateCards` 钩子与 `click-flashcard-action` 都不再走。        
+             * 3.8.x 没有这个接口，调用会失败 —— 调用方据此回退到旧的钉卡路径。        
+             */        
+            getFlashcardMigrationStatus: () => post("/api/flashcard/getMigrationStatus", {}),        
+                
+            /**        
+             * 3.9.0 起：按查询表达式只读查闪卡（不开始复习、不改卡片状态）。        
+             * → {cards: [搜索结果...], total?}        
+             *        
+             * 用途：「复习这张卡」前预检这张卡此刻能不能被强化会话取到。强化模式虽跳过每日额度，        
+             * 但仍按 suspended / buried / paused / editLater / 冲突过滤；openTab 不透传 include 开关，        
+             * 命中这些状态就会开出「当前学习范围内暂无可复习卡片」的空会话。内核自己在        
+             * flashcardV2ReinforcementAvailability 里就是用这个接口 + 下面这套 query 判断可用性的。        
+             */        
+            queryFlashcards: (query, options) => post("/api/flashcard/queryCards", {        
+                query,        
+                options: options || {},        
+            }),        
         };
     };
 
@@ -206,7 +220,7 @@
          * @property {number}   fn         特殊词形栏：名词条数 → 梅花
          * @property {number}   fv         特殊词形栏：动词条数 → 蝶形花
          * @property {number}   fo         特殊词形栏：其他条数 → 铃形花
-         * @property {string}   stage      生长阶段：发芽 / 幼苗 / 小树 / 成材
+         * @property {string}   stage      生长阶段：发芽 / 幼苗 / 小树 / 大树 / 成材
          * @property {string}   leafTier   叶量档：zero / sparse / normal / dense / full
          * @property {number}   overdue    逾期比例（逾期天数 ÷ 应复习间隔），≥ 1 即枯萎
          */
@@ -305,7 +319,7 @@
                 card.stage = "发芽";
                 card.leafTier = "zero";
             } else {
-                card.stage = d.g < 0.35 ? "幼苗" : d.g < 0.6 ? "小树" : "成材";
+                card.stage = d.g < 0.35 ? "幼苗" : d.g < 0.6 ? "小树" : d.g < 0.85 ? "大树" : "成材";
                 card.leafTier = d.la <= 0.25 ? "sparse" : d.la <= 0.5 ? "normal" : d.la <= 0.75 ? "dense" : "full";
             }
             return card;
@@ -1550,6 +1564,7 @@
           {name:'发芽',growth:0.0,leafAmount:0,wither:0},
           {name:'幼苗',growth:0.22,leafAmount:0.25,wither:0},
           {name:'小树',growth:0.5,leafAmount:0.5,wither:0},
+          {name:'大树',growth:0.75,leafAmount:0.75,wither:0},
           {name:'成材',growth:1,leafAmount:1,wither:0},
           {name:'逾期',growth:0.8,leafAmount:0.75,wither:0.45},
           {name:'枯萎',growth:0.8,leafAmount:0.75,wither:1}
@@ -1558,6 +1573,7 @@
           {name:'发芽',growth:0.0,leafAmount:0},
           {name:'幼苗',growth:0.22,leafAmount:0.25},
           {name:'小树',growth:0.5,leafAmount:0.5},
+          {name:'大树',growth:0.75,leafAmount:0.75},
           {name:'成材',growth:1,leafAmount:1}
         ];
         const LEAF_STEPS=[['零',0],['稀疏',0.25],['正常',0.5],['茂密',0.75],['满冠',1]];
@@ -1571,6 +1587,7 @@
           if(p.wither>0.2)return'逾期';
           if(p.growth<0.35)return'幼苗';
           if(p.growth<0.6)return'小树';
+          if(p.growth<0.85)return'大树';
           return'成材';
         }
         function viewDetail(S){
@@ -2398,2365 +2415,2504 @@
 
     /* ==================== src/flashcard.js ==================== */
     __mods["flashcard.js"] = function (module, exports, require) {
-        /**
-         * 闪卡 → 树的投影（纯函数，不碰网络 / DOM / 插件状态）。
-         *
-         * 依据《词林-闪卡成长方案》§4–§5：
-         *   · 树是思源闪卡状态的**只读投影**，词林不再自己算到期时间；
-         *   · S 取「历史最长成功间隔」，单调不降 —— 复习只可能让树长大；
-         *   · again 是努力，不是惩罚：不倒扣 S、不掉叶、不增加枯萎，只刷新 lastReview 停枯；
-         *   · 枯萎用 lastReview + S 作为投影到期日，不直接用闪卡的 due（again 会把它压到分钟级）。
-         *
-         * 「今天 / 现在」一律由调用方传进来，保证 Node 里能重复测。
-         */
-        const DAY_MS = 86400000;
-        
-        const STAGE_SAPLING = 7;
-        const STAGE_MASTERED = 30;
-        const LEAF_SPARSE = 3;
-        const LEAF_NORMAL = 7;
-        const LEAF_DENSE = 30;
-        
-        const STAGE_ORDER = {"发芽": 0, "幼苗": 1, "小树": 2, "成材": 3};
-        const LEAF_ORDER = {zero: 0, sparse: 1, normal: 2, dense: 3, full: 4};
-        
-        /** 每张卡的闪卡投影字段（与旧的 srs 并存，srs 一个字节都不动）。 */
-        const newFc = () => ({
-            cardID: "",
-            s: 0,
-            reps: 0,
-            lapses: 0,
-            due: "",
-            lastReview: "",
-            stage: "发芽",
-            leafTier: "zero",
-            syncedAt: "",
-        });
-        
-        /** RFC3339 字符串 / 毫秒数 → 毫秒；无效返回 0。 */
-        const parseTime = (v) => {
-            if (v === null || v === undefined || v === "") {
-                return 0;
-            }
-            if (typeof v === "number") {
-                return Number.isFinite(v) && v > 0 ? v : 0;
-            }
-            const t = Date.parse(String(v));
-            /* 内核对「从没复习过」的卡不会把 lastReview 置空，而是序列化成零时间
-               （0001-01-01T00:00:00Z）—— 解析出来是个负数。必须当成 0，
-               否则 due − lastReview 会算出天文数字的间隔，把树直接顶成成材。 */
-            return Number.isFinite(t) && t > 0 ? t : 0;
-        };
-        
-        /** 阶段 / 叶量只由 S 决定，阈值与原方案一致。 */
-        const stageOf = (s) => {
-            const x = Number(s) || 0;
-            if (x <= 0) {
-                return "发芽";
-            }
-            if (x < STAGE_SAPLING) {
-                return "幼苗";
-            }
-            if (x < STAGE_MASTERED) {
-                return "小树";
-            }
-            return "成材";
-        };
-        
-        const leafTierOf = (s) => {
-            const x = Number(s) || 0;
-            if (x <= 0) {
-                return "zero";
-            }
-            if (x < LEAF_SPARSE) {
-                return "sparse";
-            }
-            if (x < LEAF_NORMAL) {
-                return "normal";
-            }
-            if (x < LEAF_DENSE) {
-                return "dense";
-            }
-            return "full";
-        };
-        
-        /**
-         * `/api/riff/getRiffCards`（按卡包列卡）返回的单个块 → 归一化快照。
-         * riffCardID 为空表示这块在这个卡包里没制卡，返回 null（调用方据此退回发芽并提示）。
-         */
-        const snapshotOf = (block) => {
-            if (!block || typeof block !== "object") {
-                return null;
-            }
-            const rc = block.riffCard || {};
-            const cardID = block.riffCardID || "";
-            if (!cardID) {
-                return null;
-            }
-            const due = rc.due || "";
-            const lastReview = rc.lastReview || "";
-            return {
-                blockID: block.id || "",
-                cardID,
-                reps: Math.max(0, Number(rc.reps) || 0),
-                lapses: Math.max(0, Number(rc.lapses) || 0),
-                state: Number(rc.state) || 0,
-                due,
-                lastReview,
-                dueMs: parseTime(due),
-                lastReviewMs: parseTime(lastReview),
-            };
-        };
-        
-        /** {blocks: []} → {blockID: snapshot}。接口不保证返回顺序，必须按 id 对号入座。 */
-        const snapshotMap = (data) => {
-            const out = {};
-            const blocks = (data && data.blocks) || [];
-            blocks.forEach((b) => {
-                const s = snapshotOf(b);
-                if (s && s.blockID) {
-                    out[s.blockID] = s;
-                }
-            });
-            return out;
-        };
-        
-        /**
-         * 快照 → 新的 fc 投影。
-         *
-         * 关键规则：`intervalDays >= 1` 才允许抬 S。FSRS 对 again 会把 due 压到分钟级，
-         * 这道门槛让 again 既不成长也不倒扣；冷路径没有事件时同样适用，不需要反推评分。
-         */
-        const project = (snapshot, prev, nowMs) => {
-            const p = Object.assign(newFc(), prev || {});
-            const t = typeof nowMs === "number" ? nowMs : Date.now();
-            const syncedAt = new Date(t).toISOString();
-            if (!snapshot || !snapshot.cardID || !snapshot.lastReviewMs) {
-                return Object.assign(p, {
-                    cardID: "", s: 0, reps: 0, lapses: 0, due: "", lastReview: "",
-                    stage: "发芽", leafTier: "zero", syncedAt,
-                });
-            }
-            const intervalDays = (snapshot.dueMs - snapshot.lastReviewMs) / DAY_MS;
-            let s = Number(p.s) || 0;
-            if (intervalDays >= 1) {
-                s = Math.max(s, intervalDays);
-            }
-            return Object.assign(p, {
-                cardID: snapshot.cardID,
-                s,
-                reps: snapshot.reps,
-                lapses: snapshot.lapses,
-                due: snapshot.due,
-                lastReview: snapshot.lastReview,
-                stage: stageOf(s),
-                leafTier: leafTierOf(s),
-                syncedAt,
-            });
-        };
-        
-        /**
-         * 枯萎比例：projectedDue = lastReview + S 天。
-         * 来复习（含 again）会刷新 lastReview → 立刻停枯；只跟"多久没来"有关。
-         */
-        const overdueOf = (fc, nowMs) => {
-            const s = Number(fc && fc.s) || 0;
-            const lr = parseTime(fc && fc.lastReview);
-            if (!s || !lr) {
-                return 0;
-            }
-            const t = typeof nowMs === "number" ? nowMs : Date.now();
-            const projectedDue = lr + s * DAY_MS;
-            return Math.max(0, Math.min(1, (t - projectedDue) / (Math.max(1, s) * DAY_MS)));
-        };
-        
-        /** 把投影写进词卡：fc 与 stage / leafTier / overdue 保持同步。不改入参。 */
-        const applyToCard = (card, fc, nowMs) => Object.assign({}, card, {
-            fc,
-            stage: fc.stage,
-            leafTier: fc.leafTier,
-            overdue: overdueOf(fc, nowMs),
-        });
-        
-        /** click-flashcard-action 的 type → 评分名；-1/-2/-3 等非评分返回 null。 */
-        const RATING_BY_TYPE = {"1": "again", "2": "hard", "3": "good", "4": "easy"};
-        const ratingOf = (type) => RATING_BY_TYPE[String(type)] || null;
-        
-        /**
-         * 评分事件 → 评分名，兼容两代思源：
-         *   · 3.8.x `click-flashcard-action`：{type: "1".."4", card: {blockID}}
-         *   · 3.9.0 `flashcard-review-rating-submitted`：{rating: "again"/"hard"/"good"/"easy", cardID}
-         * 翻面 / 跳过等非评分事件返回 null。
-         */
-        const RATING_NAMES = {again: 1, hard: 1, good: 1, easy: 1};
-        const eventRatingOf = (detail) => {
-            if (!detail || typeof detail !== "object") {
-                return null;
-            }
-            if (typeof detail.rating === "string" && RATING_NAMES[detail.rating]) {
-                return detail.rating;
-            }
-            return ratingOf(detail.type);
-        };
-        
-        /** stage / leafTier 是否有升档（施肥判定必须用回查后的新投影比旧投影）。 */
-        const isUpgrade = (before, after) => {
-            const b = before || newFc();
-            const a = after || newFc();
-            const bs = STAGE_ORDER[b.stage] || 0;
-            const as = STAGE_ORDER[a.stage] || 0;
-            const bl = LEAF_ORDER[b.leafTier] || 0;
-            const al = LEAF_ORDER[a.leafTier] || 0;
-            return as > bs || al > bl;
-        };
-        
-        /**
-         * 评分 → 反馈动作（只决定动画与账本，不决定树状态）。
-         * good/easy → 浇水；hard 升档 → 施肥，hard 未升档 → 浇水；again → 无动作。
-         */
-        const actionOf = (rating, before, after) => {
-            if (rating === "good" || rating === "easy") {
-                return "water";
-            }
-            if (rating === "hard") {
-                return isUpgrade(before, after) ? "fert" : "water";
-            }
-            return null;
-        };
-        
-        module.exports = {
-            DAY_MS,
-            newFc,
-            parseTime,
-            stageOf,
-            leafTierOf,
-            snapshotOf,
-            snapshotMap,
-            project,
-            applyToCard,
-            overdueOf,
-            ratingOf,
-            eventRatingOf,
-            isUpgrade,
-            actionOf,
+        /**        
+         * 闪卡 → 树的投影（纯函数，不碰网络 / DOM / 插件状态）。        
+         *        
+         * 依据《词林-闪卡成长方案》§4–§5：        
+         *   · 树是思源闪卡状态的**只读投影**，词林不再自己算到期时间；        
+         *   · S 取「历史最长成功间隔」，单调不降 —— 复习只可能让树长大；        
+         *   · again 是努力，不是惩罚：不倒扣 S、不掉叶、不增加枯萎，只刷新 lastReview 停枯；        
+         *   · 枯萎用 lastReview + S 作为投影到期日，不直接用闪卡的 due（again 会把它压到分钟级）。        
+         *        
+         * 「今天 / 现在」一律由调用方传进来，保证 Node 里能重复测。        
+         */        
+        const DAY_MS = 86400000;        
+                
+        /* 阶段与叶量档位一一对应：发芽 zero / 幼苗 sparse / 小树 normal / 大树 dense / 成材 full。 */        
+        const TIER_SPARSE = 3;        
+        const TIER_NORMAL = 7;        
+        const TIER_DENSE = 30;        
+                
+        const STAGE_ORDER = {"发芽": 0, "幼苗": 1, "小树": 2, "大树": 3, "成材": 4};        
+        const LEAF_ORDER = {zero: 0, sparse: 1, normal: 2, dense: 3, full: 4};        
+                
+        /** 每张卡的闪卡投影字段（与旧的 srs 并存，srs 一个字节都不动）。 */        
+        const newFc = () => ({        
+            cardID: "",        
+            s: 0,        
+            reps: 0,        
+            lapses: 0,        
+            due: "",        
+            lastReview: "",        
+            stage: "发芽",        
+            leafTier: "zero",        
+            syncedAt: "",        
+        });        
+                
+        /** RFC3339 字符串 / 毫秒数 → 毫秒；无效返回 0。 */        
+        const parseTime = (v) => {        
+            if (v === null || v === undefined || v === "") {        
+                return 0;        
+            }        
+            if (typeof v === "number") {        
+                return Number.isFinite(v) && v > 0 ? v : 0;        
+            }        
+            const t = Date.parse(String(v));        
+            /* 内核对「从没复习过」的卡不会把 lastReview 置空，而是序列化成零时间        
+               （0001-01-01T00:00:00Z）—— 解析出来是个负数。必须当成 0，        
+               否则 due − lastReview 会算出天文数字的间隔，把树直接顶成成材。 */        
+            return Number.isFinite(t) && t > 0 ? t : 0;        
+        };        
+                
+        /** 阶段 / 叶量只由 S 决定，阶段与叶量档位共用同一套阈值。 */        
+        const stageOf = (s) => {        
+            const x = Number(s) || 0;        
+            if (x <= 0) {        
+                return "发芽";        
+            }        
+            if (x < TIER_SPARSE) {        
+                return "幼苗";        
+            }        
+            if (x < TIER_NORMAL) {        
+                return "小树";        
+            }        
+            if (x < TIER_DENSE) {        
+                return "大树";        
+            }        
+            return "成材";        
+        };        
+                
+        const leafTierOf = (s) => {        
+            const x = Number(s) || 0;        
+            if (x <= 0) {        
+                return "zero";        
+            }        
+            if (x < TIER_SPARSE) {        
+                return "sparse";        
+            }        
+            if (x < TIER_NORMAL) {        
+                return "normal";        
+            }        
+            if (x < TIER_DENSE) {        
+                return "dense";        
+            }        
+            return "full";        
+        };        
+                
+        /**        
+         * `/api/riff/getRiffCards`（按卡包列卡）返回的单个块 → 归一化快照。        
+         * riffCardID 为空表示这块在这个卡包里没制卡，返回 null（调用方据此退回发芽并提示）。        
+         */        
+        const snapshotOf = (block) => {        
+            if (!block || typeof block !== "object") {        
+                return null;        
+            }        
+            const rc = block.riffCard || {};        
+            const cardID = block.riffCardID || "";        
+            if (!cardID) {        
+                return null;        
+            }        
+            const due = rc.due || "";        
+            const lastReview = rc.lastReview || "";        
+            return {        
+                blockID: block.id || "",        
+                cardID,        
+                reps: Math.max(0, Number(rc.reps) || 0),        
+                lapses: Math.max(0, Number(rc.lapses) || 0),        
+                state: Number(rc.state) || 0,        
+                due,        
+                lastReview,        
+                dueMs: parseTime(due),        
+                lastReviewMs: parseTime(lastReview),        
+            };        
+        };        
+                
+        /** {blocks: []} → {blockID: snapshot}。接口不保证返回顺序，必须按 id 对号入座。 */        
+        const snapshotMap = (data) => {        
+            const out = {};        
+            const blocks = (data && data.blocks) || [];        
+            blocks.forEach((b) => {        
+                const s = snapshotOf(b);        
+                if (s && s.blockID) {        
+                    out[s.blockID] = s;        
+                }        
+            });        
+            return out;        
+        };        
+                
+        /**        
+         * 快照 → 新的 fc 投影。        
+         *        
+         * 关键规则：`intervalDays >= 1` 才允许抬 S。FSRS 对 again 会把 due 压到分钟级，        
+         * 这道门槛让 again 既不成长也不倒扣；冷路径没有事件时同样适用，不需要反推评分。        
+         */        
+        const project = (snapshot, prev, nowMs) => {        
+            const p = Object.assign(newFc(), prev || {});        
+            const t = typeof nowMs === "number" ? nowMs : Date.now();        
+            const syncedAt = new Date(t).toISOString();        
+            if (!snapshot || !snapshot.cardID || !snapshot.lastReviewMs) {        
+                return Object.assign(p, {        
+                    cardID: "", s: 0, reps: 0, lapses: 0, due: "", lastReview: "",        
+                    stage: "发芽", leafTier: "zero", syncedAt,        
+                });        
+            }        
+            const intervalDays = (snapshot.dueMs - snapshot.lastReviewMs) / DAY_MS;        
+            let s = Number(p.s) || 0;        
+            if (intervalDays >= 1) {        
+                s = Math.max(s, intervalDays);        
+            }        
+            return Object.assign(p, {        
+                cardID: snapshot.cardID,        
+                s,        
+                reps: snapshot.reps,        
+                lapses: snapshot.lapses,        
+                due: snapshot.due,        
+                lastReview: snapshot.lastReview,        
+                stage: stageOf(s),        
+                leafTier: leafTierOf(s),        
+                syncedAt,        
+            });        
+        };        
+                
+        /**        
+         * 枯萎比例：projectedDue = lastReview + S 天。        
+         * 来复习（含 again）会刷新 lastReview → 立刻停枯；只跟"多久没来"有关。        
+         */        
+        const overdueOf = (fc, nowMs) => {        
+            const s = Number(fc && fc.s) || 0;        
+            const lr = parseTime(fc && fc.lastReview);        
+            if (!s || !lr) {        
+                return 0;        
+            }        
+            const t = typeof nowMs === "number" ? nowMs : Date.now();        
+            const projectedDue = lr + s * DAY_MS;        
+            return Math.max(0, Math.min(1, (t - projectedDue) / (Math.max(1, s) * DAY_MS)));        
+        };        
+                
+        /** 把投影写进词卡：fc 与 stage / leafTier / overdue 保持同步。不改入参。 */        
+        const applyToCard = (card, fc, nowMs) => Object.assign({}, card, {        
+            fc,        
+            stage: fc.stage,        
+            leafTier: fc.leafTier,        
+            overdue: overdueOf(fc, nowMs),        
+        });        
+                
+        /** click-flashcard-action 的 type → 评分名；-1/-2/-3 等非评分返回 null。 */        
+        const RATING_BY_TYPE = {"1": "again", "2": "hard", "3": "good", "4": "easy"};        
+        const ratingOf = (type) => RATING_BY_TYPE[String(type)] || null;        
+                
+        /**        
+         * 评分事件 → 评分名，兼容两代思源：        
+         *   · 3.8.x `click-flashcard-action`：{type: "1".."4", card: {blockID}}        
+         *   · 3.9.0 `flashcard-review-rating-submitted`：{rating: "again"/"hard"/"good"/"easy", cardID}        
+         * 翻面 / 跳过等非评分事件返回 null。        
+         */        
+        const RATING_NAMES = {again: 1, hard: 1, good: 1, easy: 1};        
+        const eventRatingOf = (detail) => {        
+            if (!detail || typeof detail !== "object") {        
+                return null;        
+            }        
+            if (typeof detail.rating === "string" && RATING_NAMES[detail.rating]) {        
+                return detail.rating;        
+            }        
+            return ratingOf(detail.type);        
+        };        
+                
+        /** stage / leafTier 是否有升档（施肥判定必须用回查后的新投影比旧投影）。 */        
+        const isUpgrade = (before, after) => {        
+            const b = before || newFc();        
+            const a = after || newFc();        
+            const bs = STAGE_ORDER[b.stage] || 0;        
+            const as = STAGE_ORDER[a.stage] || 0;        
+            const bl = LEAF_ORDER[b.leafTier] || 0;        
+            const al = LEAF_ORDER[a.leafTier] || 0;        
+            return as > bs || al > bl;        
+        };        
+                
+        /**        
+         * 评分 → 反馈动作（只决定动画与账本，不决定树状态）。        
+         * good/easy → 浇水；hard 升档 → 施肥，hard 未升档 → 浇水；again → 无动作。        
+         */        
+        const actionOf = (rating, before, after) => {        
+            if (rating === "good" || rating === "easy") {        
+                return "water";        
+            }        
+            if (rating === "hard") {        
+                return isUpgrade(before, after) ? "fert" : "water";        
+            }        
+            return null;        
+        };        
+                
+        module.exports = {        
+            DAY_MS,        
+            newFc,        
+            parseTime,        
+            stageOf,        
+            leafTierOf,        
+            snapshotOf,        
+            snapshotMap,        
+            project,        
+            applyToCard,        
+            overdueOf,        
+            ratingOf,        
+            eventRatingOf,        
+            isUpgrade,        
+            actionOf,        
         };
     };
 
     /* ==================== src/growth.js ==================== */
     __mods["growth.js"] = function (module, exports, require) {
-        /**
-         * 双轨成长（纯函数）：闪卡复习攒「浇水次数」，用户手动浇水；词林做题 = 施肥。
-         *
-         * 规则（用户 2026-12-16 定，含「一天可以浇多次」修订）：
-         *   · **每次闪卡评分都给对应的树攒一次浇水次数**（bank +1），含 again / hard ——
-         *     来复习就是努力，不白跑；**每卡每天最多攒 DAILY_BANK_MAX(3) 次**，
-         *     **额度最多囤 BANK_CAP(9) 次**，防连刷也防一次性猛浇；
-         *   · **评分决定这棵树有多渴**：easy −1 / good 0 / hard +1 / again +2 加到本阶段浇水门槛上，
-         *     掌握越好越省水，掌握差要浇更多次、也就得回闪卡多复习几次才攒得够额度。
-         *     只调门槛、不扣已有进度，重试不是惩罚；升级后清零，按新阶段重新算；
-         *   · **浇水是玩家主动动作**：详情页点「浇水」消耗一次 bank → water +1，播洒水壶动画；
-         *     **每卡每天最多浇 DAILY_WATER_MAX(3) 次**，一天可浇多次但不无限浇；
-         *     次数可累积，想一次浇几棵、一棵浇几次都由用户决定；
-         *   · 施肥来自词林自带的做题（填空 / 选择），答对才计，同日一次；
-         *   · **浇水进度满本阶段门槛才解锁施肥**，浇水与施肥都满才升下一阶段；
-         *   · 门槛递进：发芽→幼苗 3 浇 1 施；幼苗→小树 5 浇 2 施；小树→成材 8 浇 3 施；成材封顶。
-         *
-         * 每日计数按「词卡 + 当天」：bankDay/bankToday 管攒次数、waterDay/waterToday 管浇水，
-         * 跨天自动归零；升级不重置当日计数，防止一天冲多级。
-         * 树的形态（stage / leafTier）只由 grow.stage 决定 —— 不再由闪卡的 S 投影驱动。
-         * 枯萎只跟「多久没照料」有关：浇水 / 施肥 / 任何一次闪卡评分都会刷新 lastCare。
-         *
-         * 「今天 / 现在」一律由调用方传进来，保证 Node 里可重复测。
-         */
-        const DAY_MS = 86400000;
-        
-        /** 每卡每天最多攒几次浇水次数（闪卡复习额度）。 */
-        const DAILY_BANK_MAX = 3;
-        /** 可浇水次数的囤积上限：约三天的满额，防止攒一大堆后一天冲爆。 */
-        const BANK_CAP = 9;
-        /** 每卡每天最多浇几次水：放开「一天一次」，但仍有硬上限。 */
-        const DAILY_WATER_MAX = 3;
-        
-        /** 阶段名与叶量：索引一致，渲染层照旧吃 stage / leafTier。 */
-        const STAGES = ["发芽", "幼苗", "小树", "成材"];
-        const LEAF_TIERS = ["zero", "sparse", "dense", "full"];
-        /** 升到下一阶段所需：浇水次数 + 施肥次数。最后一项是成材（封顶，无下一阶）。 */
-        const STEPS = [
-            {water: 3, fert: 1},   // 0 发芽 → 1 幼苗
-            {water: 5, fert: 2},   // 1 幼苗 → 2 小树
-            {water: 8, fert: 3},   // 2 小树 → 3 成材
-        ];
-        /** 各阶段的耐旱宽限天数：树越大越耐旱。 */
-        const GRACE_DAYS = [7, 14, 30, 60];
-        /** 闪卡评分 → 本阶段额外需水量的调整：掌握越好越省水，越差越渴。 */
-        const THIRST_DELTA = {easy: -1, good: 0, hard: 1, again: 2};
-        /** 额外需水量上下限：最多省 1 次、最多多浇 4 次，避免连续重试把门槛拉爆。 */
-        const THIRST_MIN = -1;
-        const THIRST_MAX = 4;
-        
-        const clampThirst = (n) => Math.max(THIRST_MIN, Math.min(THIRST_MAX, Number(n) | 0));
-        
-        /** 每张卡的成长字段（与旧 srs / fc 并存，旧数据一个字节不动）。 */
-        const newGrow = () => ({
-            stage: 0,
-            water: 0,
-            fert: 0,
-            /** 本阶段额外需水量：由闪卡评分累积调整，升级时清零。 */
-            thirst: 0,
-            /** 可浇水次数：每次有效闪卡评分攒的余额，用户点「浇水」消耗一次。 */
-            bank: 0,
-            /** 当日已攒次数（防连刷）：与 bankDay 配对，跨天归零。 */
-            bankDay: "",
-            bankToday: 0,
-            /** 当日已浇次数（每日上限）：与 waterDay 配对，跨天归零。 */
-            waterDay: "",
-            waterToday: 0,
-            lastFertDay: "",
-            lastWaterDay: "",  // 浇水的同日去重（远期自研 SRS 的 applyWater 才用）
-            lastCare: "",
-        });
-        
-        /** 取成长字段（没有就当全新）—— 参数可以是词卡，也可以直接是 grow 对象。 */
-        const growOf = (x) => Object.assign(newGrow(), (x && x.grow) || (x && x.stage !== undefined && x.water !== undefined ? x : null) || {});
-        
-        const clampStage = (n) => Math.max(0, Math.min(STAGES.length - 1, Number(n) | 0));
-        
-        const stageName = (grow) => STAGES[clampStage(growOf(grow).stage)];
-        const leafTierOf = (grow) => LEAF_TIERS[clampStage(growOf(grow).stage)];
-        const isMature = (grow) => clampStage(growOf(grow).stage) >= STEPS.length;
-        
-        /** 当日计数：日期对不上就当 0（跨天自动归零）。 */
-        const todayCount = (grow, dayField, countField, today) => {
-            const g = growOf(grow);
-            if (today !== undefined && g[dayField] !== today) {
-                return 0;
-            }
-            return Math.max(0, g[countField] | 0);
-        };
-        const bankTodayOf = (grow, today) => todayCount(grow, "bankDay", "bankToday", today);
-        const waterTodayOf = (grow, today) => todayCount(grow, "waterDay", "waterToday", today);
-        
-        /** 当前阶段门槛；成材返回 null。 */
-        const needOf = (grow) => {
-            const s = clampStage(growOf(grow).stage);
-            return s < STEPS.length ? STEPS[s] : null;
-        };
-        
-        /** 掌握度调整后的实际浇水门槛（解锁 / 升级判定都用它）；成材返回 0。 */
-        const waterNeedOf = (grow) => {
-            const need = needOf(grow);
-            return need ? Math.max(1, need.water + clampThirst(growOf(grow).thirst)) : 0;
-        };
-        
-        /** 双轨进度：给详情页 / 状态栏显示水肥进度、额度与今日剩余次数。 */
-        const progressOf = (grow, today) => {
-            const g = growOf(grow);
-            const need = needOf(g);
-            const wNeed = waterNeedOf(g);
-            const bankToday = bankTodayOf(g, today);
-            const waterToday = waterTodayOf(g, today);
-            const waterLeftToday = Math.max(0, DAILY_WATER_MAX - waterToday);
-            return {
-                stage: clampStage(g.stage),
-                water: g.water | 0,
-                fert: g.fert | 0,
-                bank: g.bank | 0,
-                thirst: clampThirst(g.thirst),
-                baseWaterNeed: need ? need.water : 0,
-                waterNeed: wNeed,
-                fertNeed: need ? need.fert : 0,
-                unlocked: !!need && g.water >= wNeed,
-                mature: !need,
-                /** 今日额度：攒次数 / 浇水各自的上限与用量。 */
-                bankToday,
-                bankLeftToday: Math.max(0, DAILY_BANK_MAX - bankToday),
-                waterToday,
-                waterLeftToday,
-                /** 现在真的能浇几次（受额度与每日上限双重约束）。 */
-                canWater: Math.min(Math.max(0, g.bank | 0), waterLeftToday),
-                dailyBankMax: DAILY_BANK_MAX,
-                dailyWaterMax: DAILY_WATER_MAX,
-                bankCap: BANK_CAP,
-            };
-        };
-        
-        /** 距最近一次照料超过宽限期才枯；新卡 / 没照料过的卡不枯。 */
-        const overdueOf = (grow, nowMs) => {
-            const g = growOf(grow);
-            if (!g.lastCare) {
-                return 0;
-            }
-            const t = Date.parse(g.lastCare);
-            if (!Number.isFinite(t)) {
-                return 0;
-            }
-            const now = typeof nowMs === "number" ? nowMs : Date.now();
-            const grace = GRACE_DAYS[clampStage(g.stage)] * DAY_MS;
-            return Math.max(0, Math.min(1, (now - t - grace) / grace));
-        };
-        
-        /** 把 grow 写回卡：形态由 stage 决定，枯萎由 lastCare 决定。不改入参。 */
-        const applyToCard = (card, grow, nowMs) => {
-            const g = growOf(grow);
-            return Object.assign({}, card, {
-                grow: g,
-                stage: stageName(g),
-                leafTier: leafTierOf(g),
-                overdue: overdueOf(g, nowMs),
-            });
-        };
-        
-        /**
-         * 一次闪卡评分 → 攒一次浇水次数 + 按掌握度调整这棵树有多渴。
-         * @param {string} rating again / hard / good / easy（其余当 good 处理）
-         *
-         * 每卡每天最多攒 DAILY_BANK_MAX 次（防连刷），额度最多囤 BANK_CAP 次；
-         * 每次有效攒次数都调一次 thirst；刷新 lastCare（来复习就是照料）。
-         * 只改 bank / thirst 与当日计数，不改 water、不扣已有进度、不升阶段、不播动画——
-         * 浇水由用户手动触发。
-         */
-        const bankWater = (card, rating, today, nowMs) => {
-            const g = growOf(card);
-            const now = typeof nowMs === "number" ? nowMs : Date.now();
-            const next = Object.assign({}, g, {lastCare: new Date(now).toISOString()});
-            const bankToday = bankTodayOf(g, today);
-            let counted = false;
-            let reason = "ok";
-            if (isMature(g)) {
-                reason = "mature";
-            } else if (bankToday >= DAILY_BANK_MAX) {
-                reason = "today";          // 今天攒次数已满
-            } else if ((g.bank | 0) >= BANK_CAP) {
-                reason = "full";           // 额度囤满了，先浇一些
-            } else {
-                next.bank = (g.bank | 0) + 1;
-                next.bankDay = today;
-                next.bankToday = bankToday + 1;
-                next.thirst = clampThirst(clampThirst(g.thirst) + (THIRST_DELTA[rating] || 0));
-                counted = true;
-            }
-            return {
-                card: applyToCard(card, next, now), grow: next, counted, reason, leveled: false,
-                thirst: clampThirst(next.thirst), waterNeed: waterNeedOf(next),
-            };
-        };
-        
-        /**
-         * 用户手动浇水 → 消耗一次 bank：water +1、刷新 lastCare、可能升阶段。
-         * 每天最多浇 DAILY_WATER_MAX 次；额度为 0 / 当日已满 / 成材时不计数。
-         * 消耗按次计数、不做「同日同卡」布尔去重：攒了几次、当日额度还有，就能连浇几次。
-         */
-        const useWater = (card, today, nowMs) => {
-            const g = growOf(card);
-            if (isMature(g)) {
-                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "mature"};
-            }
-            if ((g.bank | 0) <= 0) {
-                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "empty"};
-            }
-            if (waterTodayOf(g, today) >= DAILY_WATER_MAX) {
-                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "today"};
-            }
-            return settle(card, (next, eff, day) => {
-                next.bank = (next.bank | 0) - 1;
-                next.water = (next.water | 0) + 1;
-                next.waterDay = day;
-                next.waterToday = waterTodayOf(g, day) + 1;
-                return {counted: true, reason: "ok"};
-            }, today, nowMs);
-        };
-        
-        /**
-         * 记一次「照料」：刷新 lastCare（停枯），必要时升阶段。
-         * 浇水 / 施肥都要走这里；做题答错只走 touch（停枯不计数）。
-         */
-        const settle = (card, mutate, today, nowMs) => {
-            const g = growOf(card);
-            const now = typeof nowMs === "number" ? nowMs : Date.now();
-            const need = needOf(g);
-            const next = Object.assign({}, g, {lastCare: new Date(now).toISOString()});
-            let counted = false;
-            let leveled = false;
-            let reason = "ok";
-            if (!need) {
-                reason = "mature";
-            } else {
-                /* 施肥解锁、升级判定都用掌握度调整后的有效门槛。 */
-                const eff = {water: waterNeedOf(g), fert: need.fert};
-                const r = mutate(next, eff, today);
-                counted = !!r.counted;
-                reason = r.reason || (counted ? "ok" : "today");
-                if (counted && next.water >= eff.water && next.fert >= eff.fert) {
-                    next.stage = clampStage(next.stage + 1);
-                    next.water = 0;
-                    next.fert = 0;
-                    next.thirst = 0;   // 新阶段按之后的掌握度重新算，不把上一阶的「渴」带过去
-                    /* 当日攒次数 / 浇水计数不重置：升阶后同一天仍有上限，防止一天冲多级。 */
-                    leveled = true;
-                    reason = "leveled";
-                }
-            }
-            return {card: applyToCard(card, next, now), grow: next, counted, leveled, reason};
-        };
-        
-        /**
-         * 【远期自研 SRS 用】直接浇水：water 进度 +1（同日去重）。
-         * 当前主路径不用这个——闪卡答对改走 bankWater 攒次数、用户点浇水走 useWater。
-         * 留着供后期恢复 srs 模式时调用。
-         */
-        const applyWater = (card, today, nowMs) => settle(card, (g, need, day) => {
-            if (g.lastWaterDay === day) {
-                return {counted: false, reason: "today"};
-            }
-            g.water = (g.water | 0) + 1;
-            g.lastWaterDay = day;
-            g.waterDay = day;
-            g.waterToday = waterTodayOf(g, day) + 1;
-            return {counted: true, reason: "ok"};
-        }, today, nowMs);
-        
-        /**
-         * 施肥（词林做题答对）：只有浇水已满才解锁施肥；同日去重。
-         * 浇水未满时 counted=false、reason=need-water —— UI 据此提示「先把水浇满」。
-         */
-        const applyFert = (card, today, nowMs) => settle(card, (g, need, day) => {
-            if (g.water < need.water) {
-                return {counted: false, reason: "need-water"};
-            }
-            if (g.lastFertDay === day) {
-                return {counted: false, reason: "today"};
-            }
-            g.fert = (g.fert | 0) + 1;
-            g.lastFertDay = day;
-            return {counted: true, reason: "ok"};
-        }, today, nowMs);
-        
-        /** 只停枯不计数：做题答错走这条 —— 来练习了就是照料，答错不是惩罚。 */
-        const touch = (card, nowMs) => {
-            const g = growOf(card);
-            const now = typeof nowMs === "number" ? nowMs : Date.now();
-            g.lastCare = new Date(now).toISOString();
-            return {card: applyToCard(card, g, now), grow: g, counted: false, leveled: false, reason: "touch"};
-        };
-        
-        module.exports = {
-            DAY_MS, STAGES, LEAF_TIERS, STEPS, GRACE_DAYS,
-            DAILY_BANK_MAX, BANK_CAP, DAILY_WATER_MAX,
-            THIRST_DELTA, THIRST_MIN, THIRST_MAX, clampThirst,
-            newGrow, growOf, clampStage, stageName, leafTierOf, isMature,
-            bankTodayOf, waterTodayOf,
-            needOf, waterNeedOf, progressOf, overdueOf, applyToCard,
-            bankWater, useWater, applyWater, applyFert, touch,
+        /**        
+         * 双轨成长（纯函数）：闪卡复习攒「浇水次数 / 施肥次数」，用户手动浇与施；词林答题也能浇水。        
+         *        
+         * 规则（用户 2026-12-17 定）：        
+         *   · **每次闪卡评分**给对应的树同时攒 **一次浇水次数（bank +1）和一次施肥次数（fertBank +1）**，        
+         *     含 again / hard —— 来复习就是努力，不白跑；**两种次数都没有上限**，一天攒几次、库存多少都不封顶；        
+         *   · **评分决定这棵树有多渴**：easy −1 / good 0 / hard +1 / again +2 加到本阶段浇水门槛上，        
+         *     掌握越好越省水，掌握差要浇更多次；只调门槛、不扣已有进度，升级后清零；        
+         *   · **浇水有两条路**：        
+         *       a) 答题浇水（插件内置出题）——答对立刻 water +1、播动画，**每天最多浇对 3 次**，答错不浇也不占名额；        
+         *       b) 次数浇水——用户点按钮消耗一次 bank → water +1、播动画，次数无上限；        
+         *   · **施肥**：用户点按钮消耗一次 fertBank → fert +1；**浇水满本阶段门槛才解锁施肥**；        
+         *   · 浇水与施肥都满才升下一阶段；门槛递进：发芽→幼苗 3 浇 1 施；幼苗→小树 5 浇 2 施；        
+         *     小树→大树 8 浇 3 施；大树→成材 12 浇 4 施；成材封顶。        
+         *        
+         * 当日计数按「词卡 + 当天」：quizDay/quizToday 记答题浇对几次（唯一硬上限 3）、        
+         * bankDay/bankToday 记当天闪卡攒了几次、waterDay/waterToday 记当天浇了几次（两条路合计），        
+         * 跨天自动归零；除答题浇水的 3 次上限外，其余计数只用于面板展示、不是闸门；升级不重置当日计数。        
+         * 树的形态（stage / leafTier）只由 grow.stage 决定 —— 不再由闪卡的 S 投影驱动。        
+         * 枯萎只跟「多久没照料」有关：浇水 / 施肥 / 任何一次闪卡评分都会刷新 lastCare。        
+         *        
+         * 「今天 / 现在」一律由调用方传进来，保证 Node 里可重复测。        
+         */        
+                
+        const DAY_MS = 86400000;        
+        const STAGES = ["发芽", "幼苗", "小树", "大树", "成材"];        
+        const LEAF_TIERS = ["zero", "sparse", "normal", "dense", "full"];        
+        const STEPS = [{water: 3, fert: 1}, {water: 5, fert: 2}, {water: 8, fert: 3}, {water: 12, fert: 4}];        
+        const GRACE_DAYS = [7, 14, 30, 45, 60];        
+        /** 闪卡评分 → 本阶段额外需水量的调整：掌握越好越省水，越差越渴。 */        
+        const THIRST_DELTA = {easy: -1, good: 0, hard: 1, again: 2};        
+        /** 额外需水量上下限：最多省 1 次、最多多浇 4 次，避免连续重试把门槛拉爆。 */        
+        const THIRST_MIN = -1;        
+        const THIRST_MAX = 4;        
+        /** 答题浇水每天最多浇对 3 次（唯一的硬上限）；跨天归零。 */        
+        const QUIZ_WATER_MAX = 3;        
+                
+        const clampThirst = (n) => Math.max(THIRST_MIN, Math.min(THIRST_MAX, Number(n) | 0));        
+                
+        /** 每张卡的成长字段（与旧 srs / fc 并存，旧数据一个字节不动）。 */        
+        const newGrow = () => ({        
+            stage: 0,        
+            water: 0,        
+            fert: 0,        
+            /** 本阶段额外需水量：由闪卡评分累积调整，升级时清零。 */        
+            thirst: 0,        
+            /** 浇水次数余额：每次闪卡评分攒一次，点「次数浇水」消耗一次；无上限。 */        
+            bank: 0,        
+            /** 施肥次数余额：每次闪卡评分攒一次，点「施肥」消耗一次；无上限。 */        
+            fertBank: 0,        
+            /** 当日答题浇对次数（硬上限 3）：与 quizDay 配对，跨天归零。 */        
+            quizDay: "",        
+            quizToday: 0,        
+            /** 当日已攒次数（仅展示）：与 bankDay 配对，跨天归零。 */        
+            bankDay: "",        
+            bankToday: 0,        
+            /** 当日已浇次数（仅展示，两条浇水路合计）：与 waterDay 配对，跨天归零。 */        
+            waterDay: "",        
+            waterToday: 0,        
+            lastFertDay: "",        
+            lastWaterDay: "",  // 浇水的同日去重（applyWater 才用）        
+            lastCare: "",        
+        });        
+                
+        /** 取成长字段（没有就当全新）—— 参数可以是词卡，也可以直接是 grow 对象。 */        
+        const growOf = (x) => Object.assign(newGrow(), (x && x.grow) || (x && x.stage !== undefined && x.water !== undefined ? x : null) || {});        
+                
+        const clampStage = (n) => Math.max(0, Math.min(STAGES.length - 1, Number(n) | 0));        
+                
+        const stageName = (grow) => STAGES[clampStage(growOf(grow).stage)];        
+        const leafTierOf = (grow) => LEAF_TIERS[clampStage(growOf(grow).stage)];        
+        const isMature = (grow) => clampStage(growOf(grow).stage) >= STEPS.length;        
+                
+        /** 当日计数：日期对不上就当 0（跨天自动归零）。 */        
+        const todayCount = (grow, dayField, countField, today) => {        
+            const g = growOf(grow);        
+            if (today !== undefined && g[dayField] !== today) {        
+                return 0;        
+            }        
+            return Math.max(0, g[countField] | 0);        
+        };        
+        const bankTodayOf = (grow, today) => todayCount(grow, "bankDay", "bankToday", today);        
+        const waterTodayOf = (grow, today) => todayCount(grow, "waterDay", "waterToday", today);        
+        const quizTodayOf = (grow, today) => todayCount(grow, "quizDay", "quizToday", today);        
+                
+        /** 当前阶段门槛；成材返回 null。 */        
+        const needOf = (grow) => {        
+            const s = clampStage(growOf(grow).stage);        
+            return s < STEPS.length ? STEPS[s] : null;        
+        };        
+                
+        /** 掌握度调整后的实际浇水门槛（解锁 / 升级判定都用它）；成材返回 0。 */        
+        const waterNeedOf = (grow) => {        
+            const need = needOf(grow);        
+            return need ? Math.max(1, need.water + clampThirst(growOf(grow).thirst)) : 0;        
+        };        
+                
+        /** 双轨进度：给详情页 / 状态栏显示水肥进度、次数与今日统计。 */        
+        const progressOf = (grow, today) => {        
+            const g = growOf(grow);        
+            const need = needOf(g);        
+            const wNeed = waterNeedOf(g);        
+            return {        
+                stage: clampStage(g.stage),        
+                water: g.water | 0,        
+                fert: g.fert | 0,        
+                bank: g.bank | 0,        
+                fertBank: g.fertBank | 0,        
+                thirst: clampThirst(g.thirst),        
+                baseWaterNeed: need ? need.water : 0,        
+                waterNeed: wNeed,        
+                fertNeed: need ? need.fert : 0,        
+                unlocked: !!need && g.water >= wNeed,        
+                mature: !need,        
+                /** 今日统计：答题浇对次数（上限 3）/ 闪卡攒次数 / 浇水次数。 */        
+                quizToday: quizTodayOf(g, today),        
+                quizLeft: Math.max(0, QUIZ_WATER_MAX - quizTodayOf(g, today)),        
+                bankToday: bankTodayOf(g, today),        
+                waterToday: waterTodayOf(g, today),        
+                /** 次数浇水能浇几次：只看 bank 余额，无上限。 */        
+                canWater: Math.max(0, g.bank | 0),        
+            };        
+        };        
+                
+        /** 距最近一次照料超过宽限期才枯；新卡 / 没照料过的卡不枯。 */        
+        const overdueOf = (grow, nowMs) => {        
+            const g = growOf(grow);        
+            if (!g.lastCare) {        
+                return 0;        
+            }        
+            const t = Date.parse(g.lastCare);        
+            if (!Number.isFinite(t)) {        
+                return 0;        
+            }        
+            const now = typeof nowMs === "number" ? nowMs : Date.now();        
+            const grace = GRACE_DAYS[clampStage(g.stage)] * DAY_MS;        
+            return Math.max(0, Math.min(1, (now - t - grace) / grace));        
+        };        
+                
+        /** 把 grow 写回卡：形态由 stage 决定，枯萎由 lastCare 决定。不改入参。 */        
+        const applyToCard = (card, grow, nowMs) => {        
+            const g = growOf(grow);        
+            return Object.assign({}, card, {        
+                grow: g,        
+                stage: stageName(g),        
+                leafTier: leafTierOf(g),        
+                overdue: overdueOf(g, nowMs),        
+            });        
+        };        
+                
+        /**        
+         * 一次闪卡评分 → 同时攒一次浇水次数（bank +1）与一次施肥次数（fertBank +1）+ 按掌握度调渴度。        
+         * @param {string} rating again / hard / good / easy（其余当 good 处理）        
+         *        
+         * 两种次数都无上限：每次有效评分都 bank +1、fertBank +1，不看当日、不看库存；成材后不再攒。        
+         * 每次有效攒次数都调一次 thirst；刷新 lastCare（来复习就是照料）。        
+         * 只改 bank / fertBank / thirst 与当日计数，不改 water、fert、不升阶段、不播动画——        
+         * 浇水与施肥都由用户在面板上手动触发。        
+         */        
+        const bankWater = (card, rating, today, nowMs) => {        
+            const g = growOf(card);        
+            const now = typeof nowMs === "number" ? nowMs : Date.now();        
+            const next = Object.assign({}, g, {lastCare: new Date(now).toISOString()});        
+            const bankToday = bankTodayOf(g, today);        
+            let counted = false;        
+            let reason = "ok";        
+            if (isMature(g)) {        
+                reason = "mature";        
+            } else {        
+                next.bank = (g.bank | 0) + 1;        
+                next.fertBank = (g.fertBank | 0) + 1;        
+                next.bankDay = today;        
+                next.bankToday = bankToday + 1;        
+                next.thirst = clampThirst(clampThirst(g.thirst) + (THIRST_DELTA[rating] || 0));        
+                counted = true;        
+            }        
+            return {        
+                card: applyToCard(card, next, now), grow: next, counted, reason, leveled: false,        
+                thirst: clampThirst(next.thirst), waterNeed: waterNeedOf(next),        
+            };        
+        };        
+                
+        /**        
+         * 答题浇水（插件内置出题）：答对 → 立刻 water +1、刷新 lastCare、可能升阶段。        
+         * 硬上限：每天最多浇对 QUIZ_WATER_MAX(=3) 次（quizToday），跨天归零；成材不浇。        
+         * 答错（correct=false）不浇水、不占名额，只走 touch 停枯（来练过就算照料）。        
+         * 不走 bank、不扣任何余额；浇水当日计数照常 +1（与次数浇水合计展示）。        
+         */        
+        const quizWater = (card, correct, today, nowMs) => {        
+            if (!correct) {        
+                return touch(card, nowMs);        
+            }        
+            const g = growOf(card);        
+            if (isMature(g)) {        
+                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "mature"};        
+            }        
+            if (quizTodayOf(g, today) >= QUIZ_WATER_MAX) {        
+                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "today"};        
+            }        
+            return settle(card, (next, eff, day) => {        
+                next.water = (next.water | 0) + 1;        
+                next.quizDay = day;        
+                next.quizToday = quizTodayOf(g, day) + 1;        
+                next.waterDay = day;        
+                next.waterToday = waterTodayOf(g, day) + 1;        
+                return {counted: true, reason: "ok"};        
+            }, today, nowMs);        
+        };        
+                
+        /**        
+         * 次数浇水（按钮二）→ 消耗一次 bank：water +1、刷新 lastCare、可能升阶段。        
+         * 次数无上限：只要还有 bank 就能浇，不看当日已浇；次数为 0 / 成材时不计数。        
+         * 消耗按次计数、不做「同日同卡」布尔去重：攒了几次就能连浇几次。        
+         */        
+        const useWater = (card, today, nowMs) => {        
+            const g = growOf(card);        
+            if (isMature(g)) {        
+                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "mature"};        
+            }        
+            if ((g.bank | 0) <= 0) {        
+                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "empty"};        
+            }        
+            return settle(card, (next, eff, day) => {        
+                next.bank = (next.bank | 0) - 1;        
+                next.water = (next.water | 0) + 1;        
+                next.waterDay = day;        
+                next.waterToday = waterTodayOf(g, day) + 1;        
+                return {counted: true, reason: "ok"};        
+            }, today, nowMs);        
+        };        
+                
+        /**        
+         * 记一次「照料」：刷新 lastCare（停枯），必要时升阶段。        
+         * 浇水 / 施肥都要走这里；做题答错只走 touch（停枯不计数）。        
+         */        
+        const settle = (card, mutate, today, nowMs) => {        
+            const g = growOf(card);        
+            const now = typeof nowMs === "number" ? nowMs : Date.now();        
+            const need = needOf(g);        
+            const next = Object.assign({}, g, {lastCare: new Date(now).toISOString()});        
+            let counted = false;        
+            let leveled = false;        
+            let reason = "ok";        
+            if (!need) {        
+                reason = "mature";        
+            } else {        
+                /* 施肥解锁、升级判定都用掌握度调整后的有效门槛。 */        
+                const eff = {water: waterNeedOf(g), fert: need.fert};        
+                const r = mutate(next, eff, today);        
+                counted = !!r.counted;        
+                reason = r.reason || (counted ? "ok" : "today");        
+                if (counted && next.water >= eff.water && next.fert >= eff.fert) {        
+                    next.stage = clampStage(next.stage + 1);        
+                    next.water = 0;        
+                    next.fert = 0;        
+                    next.thirst = 0;   // 新阶段按之后的掌握度重新算，不把上一阶的「渴」带过去        
+                    /* 当日攒次数 / 浇水计数不重置：只作今日展示，升级不打断统计。 */        
+                    leveled = true;        
+                    reason = "leveled";        
+                }        
+            }        
+            return {card: applyToCard(card, next, now), grow: next, counted, leveled, reason};        
+        };        
+                
+        /**        
+         * 【远期自研 SRS 用】直接浇水：water 进度 +1（同日去重）。        
+         * 当前主路径不用这个——闪卡答对改走 bankWater 攒次数、用户点浇水走 useWater。        
+         * 留着供后期恢复 srs 模式时调用。        
+         */        
+        const applyWater = (card, today, nowMs) => settle(card, (g, need, day) => {        
+            if (g.lastWaterDay === day) {        
+                return {counted: false, reason: "today"};        
+            }        
+            g.water = (g.water | 0) + 1;        
+            g.lastWaterDay = day;        
+            g.waterDay = day;        
+            g.waterToday = waterTodayOf(g, day) + 1;        
+            return {counted: true, reason: "ok"};        
+        }, today, nowMs);        
+                
+        /**        
+         * 施肥（按钮）：消耗一次 fertBank（闪卡评分攒的施肥次数）→ fert +1。        
+         * 只有浇水已满才解锁施肥；次数无上限，有几次就能连施几次。        
+         * 浇水未满 counted=false、reason=need-water；次数不足 reason=empty —— UI 据此提示。        
+         */        
+        const applyFert = (card, today, nowMs) => settle(card, (g, need, day) => {        
+            if (g.water < need.water) {        
+                return {counted: false, reason: "need-water"};        
+            }        
+            if ((g.fertBank | 0) <= 0) {        
+                return {counted: false, reason: "empty"};        
+            }        
+            g.fertBank = (g.fertBank | 0) - 1;        
+            g.fert = (g.fert | 0) + 1;        
+            g.lastFertDay = day;        
+            return {counted: true, reason: "ok"};        
+        }, today, nowMs);        
+                
+        /** 只停枯不计数：做题答错走这条 —— 来练习了就是照料，答错不是惩罚。 */        
+        const touch = (card, nowMs) => {        
+            const g = growOf(card);        
+            const now = typeof nowMs === "number" ? nowMs : Date.now();        
+            g.lastCare = new Date(now).toISOString();        
+            return {card: applyToCard(card, g, now), grow: g, counted: false, leveled: false, reason: "touch"};        
+        };        
+                
+        module.exports = {        
+            DAY_MS, STAGES, LEAF_TIERS, STEPS, GRACE_DAYS,        
+            THIRST_DELTA, THIRST_MIN, THIRST_MAX, QUIZ_WATER_MAX, clampThirst,        
+            newGrow, growOf, clampStage, stageName, leafTierOf, isMature,        
+            bankTodayOf, waterTodayOf, quizTodayOf,        
+            needOf, waterNeedOf, progressOf, overdueOf, applyToCard,        
+            bankWater, quizWater, useWater, applyWater, applyFert, touch,        
         };
     };
 
     /* ==================== src/main.js ==================== */
     __mods["main.js"] = function (module, exports, require) {
-        /**
-         * 插件入口。
-         *
-         * 思源只加载 index.js 这一个文件，并且 require 只认 "siyuan"（插件 API）——
-         * 相对 require 不可用，所以这个文件由 build.mjs 从 src/ 拼接生成，别直接改它。
-         *
-         * 里程碑一只做侧栏面板：园目录选择 + 林分视图 + 悬停 / 点击详情。
-         */
-        /* openTab 是 siyuan 导出的函数，**不是** Plugin 实例的方法（app/src/plugin/API.ts）。
-           它要的 options.app 也必须给：卡包页签的 init/update 靠 options.app.plugins 逐个调 updateCards。 */
-        const {Plugin, showMessage, openTab} = require("siyuan");
-        const {createStore} = require("./store.js");
-        const {createPanel} = require("./panel.js");
-        const {createSync} = require("./sync.js");
-        const {createWatcher} = require("./watch.js");
-        const {applyPin} = require("./pin.js");
-        const api = require("./api.js");
-        const srs = require("./srs.js");
-        
-        const DOCK_TYPE = "word-forest";
-        
-        /** 侧栏图标：一棵圆冠树（与插件里的树同一套配色） */
-        const ICON = '<svg viewBox="0 0 24 24" width="20" height="20" xmlns="http://www.w3.org/2000/svg">'
-            + '<rect x="10.6" y="13" width="2.8" height="8" rx="1" fill="#6b4a35"/>'
-            + '<circle cx="12" cy="9" r="6.4" fill="#2a7236"/>'
-            + '<circle cx="9.6" cy="7.2" r="3.2" fill="#63a23c"/>'
-            + "</svg>";
-        
-        module.exports = class WordForest extends Plugin {
-            onload() {
-                this.store = createStore(this);
-                this.panel = null;
-                /* 面板没打开时听到的变化先攒着，等 dock 挂载后交给面板处理。 */
-                this.queuedChanges = [];
-                if (this.eventBus) {
-                    this.watcher = createWatcher({
-                        eventBus: this.eventBus,
-                        garden: () => this.store.data.garden,
-                        /* 改 / 删广播没有路径，靠已种下的卡片 ID 认领。 */
-                        cardIds: () => Object.keys(this.store.data.cards || {}),
-                        onNew: (batch) => {
-                            if (this.panel) {
-                                this.panel.onGardenChange(batch);
-                            } else {
-                                this.queuedChanges.push(...batch);
-                            }
-                        },
-                    });
-                }
-        
-                /* 闪卡联动：3.8.x 订阅 click-flashcard-action；3.9.0 切到 V2 会话后改广播
-                   flashcard-review-rating-submitted（载荷 {cardID, rating: "again"/"hard"/"good"/"easy"}）。
-                   两个都订阅，由 sync.handleEvent 归一化；事件只在思源内复习时广播，
-                   外部复习靠 onLayoutReady 的冷对账兜底。 */
-                this.sync = createSync({
-                    store: this.store,
-                    api,
-                    getPanel: () => this.panel,
-                    showMessage,
-                    today: () => srs.todayStr(new Date()),
-                    /* 钉卡要打开原生闪卡复习页签 —— 用 siyuan 导出的 openTab，并补上 app。 */
-                    openTab: typeof openTab === "function" ? (opts) => {
-                        const options = Object.assign({app: this.app}, opts || {});
-                        /* 3.8.x 钉卡：已有卡包页签会被复用，复用时不会重跑 init → 不触发 updateCards。
-                           稍等一下看钉卡有没有被消费，没消费就刷新那个页签，让钩子重新跑一遍。
-                           3.9.0 V2 强化会话的 tab data 带 cardIDs，不同词不会复用；且没有 pin，
-                           hasPin() 为 false，这里什么都不会做。 */
-                        options.afterOpen = (model) => {
-                            setTimeout(() => {
-                                if (this.sync && typeof this.sync.hasPin === "function" && this.sync.hasPin()
-                                    && model && typeof model.update === "function") {
-                                    model.update();
-                                }
-                            }, 800);
-                        };
-                        return openTab(options);
-                    } : undefined,
-                });
-                /* 思源的 EventBus.emit(type, detail) 派发的是 CustomEvent：
-                   listener 拿到的是事件对象，载荷在 event.detail（plugin/EventBusCore.ts）。
-                   直接把事件对象交给 handleEvent 会让 rating / cardID 全部读不到，评分白做。
-                   少数测试桩或旧路径可能直接传 detail，这里两种都兼容。 */
-                this.flashHandler = (event) => {
-                    const detail = event && event.detail !== undefined ? event.detail : event;
-                    return this.sync.handleEvent(detail);
-                };
-                if (this.eventBus && typeof this.eventBus.on === "function") {
-                    this.eventBus.on("click-flashcard-action", this.flashHandler);
-                    this.eventBus.on("flashcard-review-rating-submitted", this.flashHandler);
-                }
-        
-                this.addDock({
-                    config: {
-                        position: "LeftTop",
-                        size: {width: 360, height: 0},
-                        icon: ICON,
-                        title: "词林",
-                    },
-                    data: {},
-                    type: DOCK_TYPE,
-                    init: (custom) => {
-                        this.panel = createPanel({store: this.store, app: this.app, flashcard: this.sync});
-                        this.panel.mount(custom.element);
-                        if (this.queuedChanges.length) {
-                            const batch = this.queuedChanges;
-                            this.queuedChanges = [];
-                            this.panel.onGardenChange(batch);
-                        }
-                    },
-                    resize: () => {
-                        if (this.panel) {
-                            this.panel.resize();
-                        }
-                    },
-                    destroy: () => {
-                        if (this.panel) {
-                            this.panel.destroy();
-                            this.panel = null;
-                        }
-                    },
-                });
-            }
-        
-            /**
-             * 思源在打开 / 刷新闪卡复习前调用（Plugin.updateCards 钩子）。
-             *
-             * 平时原样返回 —— 词林不改用户的复习队列。只有「刚从单词树点了复习这张卡」时才动：
-             * 把目标卡顶到第一位（已到期就挪到队首；没到期就注入队首并让 sync 拦下这次评分，
-             * 不写回闪卡）。pin 是一次性的，钉完这张之后的队列照常。
-             */
-            async updateCards(cardsData) {
-                if (!this.sync || typeof this.sync.takePin !== "function") {
-                    return cardsData;
-                }
-                const pin = this.sync.takePin();
-                if (!pin) {
-                    return cardsData;
-                }
-                const r = applyPin(cardsData, pin);
-                if (r.selfTest) {
-                    this.sync.armSelfTest(pin.cardID);
-                }
-                return r.cardsData;
-            }
-        
-            /** 布局就绪后再读数据：面板可能已经挂上并渲染过默认值，这里补一次重绘。 */
-            async onLayoutReady() {
-                try {
-                    await this.store.load();
-                } catch (e) {
-                    console.error("[word-forest] 载入插件数据失败：", e);
-                }
-                if (this.sync && this.sync.isOn()) {
-                    /* 接入闪卡是必选项：先把加载时还没制卡的新词补制，再全量对账。 */
-                    try {
-                        await this.sync.ensureBound({notify: false});
-                    } catch (e) {
-                        console.error("[word-forest] 自动制卡失败：", e);
-                    }
-                    try {
-                        await this.sync.syncAll();
-                    } catch (e) {
-                        console.error("[word-forest] 闪卡对账失败：", e);
-                    }
-                }
-                if (this.panel) {
-                    this.panel.render();
-                }
-            }
-        
-            onunload() {
-                if (this.eventBus && this.flashHandler && typeof this.eventBus.off === "function") {
-                    this.eventBus.off("click-flashcard-action", this.flashHandler);
-                    this.eventBus.off("flashcard-review-rating-submitted", this.flashHandler);
-                    this.flashHandler = null;
-                }
-                if (this.sync && typeof this.sync.destroy === "function") {
-                    this.sync.destroy();
-                }
-                if (this.watcher) {
-                    this.watcher.destroy();
-                    this.watcher = null;
-                    this.queuedChanges = [];
-                }
-                if (this.panel) {
-                    this.panel.destroy();
-                    this.panel = null;
-                }
-            }
+        /**        
+         * 插件入口。        
+         *        
+         * 思源只加载 index.js 这一个文件，并且 require 只认 "siyuan"（插件 API）——        
+         * 相对 require 不可用，所以这个文件由 build.mjs 从 src/ 拼接生成，别直接改它。        
+         *        
+         * 里程碑一只做侧栏面板：园目录选择 + 林分视图 + 悬停 / 点击详情。        
+         */        
+        /* openTab 是 siyuan 导出的函数，**不是** Plugin 实例的方法（app/src/plugin/API.ts）。        
+           它要的 options.app 也必须给：卡包页签的 init/update 靠 options.app.plugins 逐个调 updateCards。 */        
+        const {Plugin, showMessage, openTab} = require("siyuan");        
+        const {createStore} = require("./store.js");        
+        const {createPanel} = require("./panel.js");        
+        const {createSync} = require("./sync.js");        
+        const {createWatcher} = require("./watch.js");        
+        const {applyPin} = require("./pin.js");        
+        const api = require("./api.js");        
+        const srs = require("./srs.js");        
+                
+        const DOCK_TYPE = "word-forest";        
+                
+        /** 侧栏图标：一棵圆冠树（与插件里的树同一套配色） */        
+        const ICON = '<svg viewBox="0 0 24 24" width="20" height="20" xmlns="http://www.w3.org/2000/svg">'        
+            + '<rect x="10.6" y="13" width="2.8" height="8" rx="1" fill="#6b4a35"/>'        
+            + '<circle cx="12" cy="9" r="6.4" fill="#2a7236"/>'        
+            + '<circle cx="9.6" cy="7.2" r="3.2" fill="#63a23c"/>'        
+            + "</svg>";        
+                
+        module.exports = class WordForest extends Plugin {        
+            onload() {        
+                this.store = createStore(this);        
+                this.panel = null;        
+                /* 面板没打开时听到的变化先攒着，等 dock 挂载后交给面板处理。 */        
+                this.queuedChanges = [];        
+                if (this.eventBus) {        
+                    this.watcher = createWatcher({        
+                        eventBus: this.eventBus,        
+                        garden: () => this.store.data.garden,        
+                        /* 改 / 删广播没有路径，靠已种下的卡片 ID 认领。 */        
+                        cardIds: () => Object.keys(this.store.data.cards || {}),        
+                        onNew: (batch) => {        
+                            if (this.panel) {        
+                                this.panel.onGardenChange(batch);        
+                            } else {        
+                                this.queuedChanges.push(...batch);        
+                            }        
+                        },        
+                    });        
+                }        
+                
+                /* 闪卡联动：3.8.x 订阅 click-flashcard-action；3.9.0 切到 V2 会话后改广播        
+                   flashcard-review-rating-submitted（载荷 {cardID, rating: "again"/"hard"/"good"/"easy"}）。        
+                   两个都订阅，由 sync.handleEvent 归一化；事件只在思源内复习时广播，        
+                   外部复习靠 onLayoutReady 的冷对账兜底。 */        
+                this.sync = createSync({        
+                    store: this.store,        
+                    api,        
+                    getPanel: () => this.panel,        
+                    showMessage,        
+                    today: () => srs.todayStr(new Date()),        
+                    /* 钉卡要打开原生闪卡复习页签 —— 用 siyuan 导出的 openTab，并补上 app。 */        
+                    openTab: typeof openTab === "function" ? (opts) => {        
+                        const options = Object.assign({app: this.app}, opts || {});        
+                        /* 3.8.x 钉卡：已有卡包页签会被复用，复用时不会重跑 init → 不触发 updateCards。        
+                           稍等一下看钉卡有没有被消费，没消费就刷新那个页签，让钩子重新跑一遍。        
+                           3.9.0 V2 强化会话的 tab data 带 cardIDs，不同词不会复用；且没有 pin，        
+                           hasPin() 为 false，这里什么都不会做。 */        
+                        options.afterOpen = (model) => {        
+                            setTimeout(() => {        
+                                if (this.sync && typeof this.sync.hasPin === "function" && this.sync.hasPin()        
+                                    && model && typeof model.update === "function") {        
+                                    model.update();        
+                                }        
+                            }, 800);        
+                        };        
+                        return openTab(options);        
+                    } : undefined,        
+                });        
+                /* 思源的 EventBus.emit(type, detail) 派发的是 CustomEvent：        
+                   listener 拿到的是事件对象，载荷在 event.detail（plugin/EventBusCore.ts）。        
+                   直接把事件对象交给 handleEvent 会让 rating / cardID 全部读不到，评分白做。        
+                   少数测试桩或旧路径可能直接传 detail，这里两种都兼容。 */        
+                this.flashHandler = (event) => {        
+                    const detail = event && event.detail !== undefined ? event.detail : event;        
+                    return this.sync.handleEvent(detail);        
+                };        
+                if (this.eventBus && typeof this.eventBus.on === "function") {        
+                    this.eventBus.on("click-flashcard-action", this.flashHandler);        
+                    this.eventBus.on("flashcard-review-rating-submitted", this.flashHandler);        
+                }        
+                
+                this.addDock({        
+                    config: {        
+                        position: "LeftTop",        
+                        size: {width: 360, height: 0},        
+                        icon: ICON,        
+                        title: "词林",        
+                    },        
+                    data: {},        
+                    type: DOCK_TYPE,        
+                    init: (custom) => {        
+                        this.panel = createPanel({store: this.store, app: this.app, flashcard: this.sync});        
+                        this.panel.mount(custom.element);        
+                        if (this.queuedChanges.length) {        
+                            const batch = this.queuedChanges;        
+                            this.queuedChanges = [];        
+                            this.panel.onGardenChange(batch);        
+                        }        
+                    },        
+                    resize: () => {        
+                        if (this.panel) {        
+                            this.panel.resize();        
+                        }        
+                    },        
+                    destroy: () => {        
+                        if (this.panel) {        
+                            this.panel.destroy();        
+                            this.panel = null;        
+                        }        
+                    },        
+                });        
+            }        
+                
+            /**        
+             * 思源在打开 / 刷新闪卡复习前调用（Plugin.updateCards 钩子）。        
+             *        
+             * 平时原样返回 —— 词林不改用户的复习队列。只有「刚从单词树点了复习这张卡」时才动：        
+             * 把目标卡顶到第一位（已到期就挪到队首；没到期就注入队首并让 sync 拦下这次评分，        
+             * 不写回闪卡）。pin 是一次性的，钉完这张之后的队列照常。        
+             */        
+            async updateCards(cardsData) {        
+                if (!this.sync || typeof this.sync.takePin !== "function") {        
+                    return cardsData;        
+                }        
+                const pin = this.sync.takePin();        
+                if (!pin) {        
+                    return cardsData;        
+                }        
+                const r = applyPin(cardsData, pin);        
+                if (r.selfTest) {        
+                    this.sync.armSelfTest(pin.cardID);        
+                }        
+                return r.cardsData;        
+            }        
+                
+            /** 布局就绪后再读数据：面板可能已经挂上并渲染过默认值，这里补一次重绘。 */        
+            async onLayoutReady() {        
+                try {        
+                    await this.store.load();        
+                } catch (e) {        
+                    console.error("[word-forest] 载入插件数据失败：", e);        
+                }        
+                if (this.sync && this.sync.isOn()) {        
+                    /* 接入闪卡是必选项：先把加载时还没制卡的新词补制，再全量对账。 */        
+                    try {        
+                        await this.sync.ensureBound({notify: false});        
+                    } catch (e) {        
+                        console.error("[word-forest] 自动制卡失败：", e);        
+                    }        
+                    try {        
+                        await this.sync.syncAll();        
+                    } catch (e) {        
+                        console.error("[word-forest] 闪卡对账失败：", e);        
+                    }        
+                }        
+                if (this.panel) {        
+                    this.panel.render();        
+                }        
+            }        
+                
+            onunload() {        
+                if (this.eventBus && this.flashHandler && typeof this.eventBus.off === "function") {        
+                    this.eventBus.off("click-flashcard-action", this.flashHandler);        
+                    this.eventBus.off("flashcard-review-rating-submitted", this.flashHandler);        
+                    this.flashHandler = null;        
+                }        
+                if (this.sync && typeof this.sync.destroy === "function") {        
+                    this.sync.destroy();        
+                }        
+                if (this.watcher) {        
+                    this.watcher.destroy();        
+                    this.watcher = null;        
+                    this.queuedChanges = [];        
+                }        
+                if (this.panel) {        
+                    this.panel.destroy();        
+                    this.panel = null;        
+                }        
+            }        
         };
     };
 
     /* ==================== src/panel.js ==================== */
     __mods["panel.js"] = function (module, exports, require) {
-        /**
-         * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情 + 浇水复习。
-         *
-         * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；
-         * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态 —— 除了浇水复习那一条路，
-         * 而那条路只调 srs.applyReview()，调度规则不在面板里另写一份。
-         *
-         * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。
-         * 里程碑二（浇水复习）：详情页点「浇水」→ 出题（认识 / 回忆）→ 答对才让树变化。
-         *
-         * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前
-         * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
-         */
-        const core = require("./core.js");
-        const {buildStand} = require("./stand.js");
-        const {sampleCards, cardToParams} = require("./cards.js");
-        const {listDocs, scanGarden} = require("./parser.js");
-        const {mergeCards, previewGroups, pendingStats, sampleOf, freshCount} = require("./plant.js");
-        const srs = require("./srs.js");
-        const growth = require("./growth.js");
-        const api = require("./api.js");
-        const {Dialog, showMessage, openTab} = require("siyuan");
-        
-        /** 思源文档 ID 的形状：20260203172307-865ooqk。示例词卡没有文档 ID，用它区分。 */
-        const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
-        
-        const h = (tag, cls, text) => {
-            const e = document.createElement(tag);
-            if (cls) {
-                e.className = cls;
-            }
-            if (text !== undefined && text !== null) {
-                e.textContent = String(text);
-            }
-            return e;
-        };
-        
-        /* 动画用的 SVG 小工具。纯装饰，不参与任何逻辑；测试桩里 createElementNS 会回落到假元素。 */
-        const SVG_NS = "http://www.w3.org/2000/svg";
-        /**
-         * 林分视图顶部的天空带高度（像素）。
-         * 整片林子下移这么多、带内不放树：悬停的单词提示固定浮在左上角，落在天空里，
-         * 再也不会盖住靠近上边缘的树苗；带内画天空与远山（白天），不再是一片空白。
-         * 昼夜切换以后按显示时间选主题（stand.js 的 SKY_THEMES），这里只管高度。
-         */
-        const SKY_H = 72;
-        const svgEl = (tag, attrs, kids) => {
-            const e = document.createElementNS(SVG_NS, tag);
-            if (attrs) {
-                Object.keys(attrs).forEach((k) => e.setAttribute(k, attrs[k]));
-            }
-            if (kids) {
-                kids.forEach((c) => e.appendChild(c));
-            }
-            return e;
-        };
-        
-        /** 一把倾斜的洒水壶：壶身 + 提手 + 壶嘴 + 花洒头。视角朝左，配 CSS 旋转成倾倒状。 */
-        const makeWateringCan = () => {
-            const stroke = "var(--b3-theme-on-surface, #3a6ea5)";
-            const g = svgEl("g", null, [
-                svgEl("path", {d: "M46 24 C46 2 84 2 84 24", fill: "none", stroke, "stroke-width": 5, "stroke-linecap": "round"}),
-                svgEl("rect", {x: 34, y: 26, width: 58, height: 54, rx: 10,
-                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
-                svgEl("rect", {x: 30, y: 20, width: 66, height: 10, rx: 5,
-                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
-                svgEl("path", {d: "M34 38 L4 26 L2 39 L34 60 Z",
-                    fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
-                svgEl("ellipse", {cx: 5, cy: 33, rx: 6, ry: 10, transform: "rotate(18 5 33)",
-                    fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
-            ]);
-            [[2, 29], [6, 28], [3, 35], [7, 34]].forEach(([cx, cy]) => {
-                g.appendChild(svgEl("circle", {cx, cy, r: 1.3, fill: "var(--b3-theme-surface, #fff)"}));
-            });
-            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [g]);
-        };
-        
-        /** 一袋肥料：梯形袋身 + 袋口 + NPK 标记，配 CSS 旋转成撒肥状。 */
-        const makeFertBag = () => {
-            const stroke = "var(--b3-theme-success, #5f9e77)";
-            const label = svgEl("text", {x: 58, y: 62, "text-anchor": "middle", "font-size": "17",
-                "font-weight": "bold", fill: "var(--b3-theme-surface, #fff)"});
-            label.textContent = "NPK";
-            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [
-                svgEl("path", {d: "M32 30 L86 30 L80 82 L38 82 Z",
-                    fill: "var(--b3-theme-success-light, #a8d5b5)", stroke, "stroke-width": 2}),
-                svgEl("rect", {x: 29, y: 23, width: 60, height: 9, rx: 3, fill: stroke}),
-                label,
-            ]);
-        };
-        
-        /**
-         * @param ctx {{store: Object, app: Object}}
-         */
-        const createPanel = (ctx) => {
-            const store = ctx.store;
-            const app = ctx.app;
-            /** 闪卡联动控制器（sync.js）；没接入时 legacy 行为完全不变。 */
-            const flashcard = ctx.flashcard || null;
-            /** 「今天」由外部注入（测试用），默认取本机日期。调度只看日期，不看时刻。 */
-            const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());
-        
-            let root = null;
-            let headEl = null;
-            let stage = null;
-            let canvas = null;
-            let hotLayer = null;
-            let labelLayer = null;
-            /* 浇水 / 施肥的动画层：只做视觉反馈，不参与调度、不碰 store。 */
-            let fxLayer = null;
-            let fxTimer = null;
-            let tip = null;
-            let statusEl = null;
-            let pagerEl = null;
-            let metricsEl = null;
-            let infoEl = null;
-            let footEl = null;
-            let previewEl = null;
-            let scanBtn = null;
-            let syncBtn = null;
-            let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满
-            let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘
-            /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，
-               园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到
-               面板真的变了（用户改 dock 大小）才重测。树苗成长导致的排布变化仍每次重算。 */
-            let gardenSize = null;  // {width, height}
-        
-            let page = 1;
-            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习
-            let detailCard = null;
-            let sampleCache = null;
-            let lastModel = null;
-            let resizeTimer = null;
-            /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */
-            let pending = null;
-            /** 监听到新文档后台重扫后的待确认提示：{count, words}。仍走 pending → 确认种下。 */
-            let newHint = null;
-            let scanning = false;
-            let syncBusy = false;
-            let autoScanning = false;   // 后台重扫串行，避免连续建文档时几次扫描互相覆盖
-            /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。
-             *  kind='water' 浇水（认识/回忆），'fert' 施肥（单词填空）—— 题型不同，调度同一套。 */
-            let review = null;
-        
-            /* ---------- 数据来源 ---------- */
-        
-            const cards = () => {
-                const own = Object.values(store.data.cards || {});
-                if (own.length) {
-                    return {list: own, source: "garden"};
-                }
-                if (!sampleCache) {
-                    sampleCache = sampleCards();
-                }
-                return {list: sampleCache, source: "sample"};
-            };
-        
-            /** 按 ID 取当前那份卡（复习会换掉对象，所以每次都重新取，别缓存引用）。 */
-            const cardById = (id) => cards().list.find((c) => c.id === id);
-        
-            /** 当前是否处于「思源闪卡主导」模式。legacy 下所有旧路径照旧。 */
-            const fcOn = () => !!(flashcard && typeof flashcard.isOn === "function" && flashcard.isOn());
-        
-            /* ---------- 渲染：状态栏 ---------- */
-        
-            const renderStatus = () => {
-                const {list, source} = cards();
-                const g = store.data.garden;
-                statusEl.replaceChildren();
-                if (source === "garden") {
-                    statusEl.appendChild(h("span", "wf-badge wf-badge--ok", "园"));
-                    const fresh = freshCount(store.data.cards || {});
-                    const tail = fresh === list.length
-                        ? " · 全部待复习（都还是幼苗）"
-                        : (fresh ? " · " + fresh + " 棵待复习" : "");
-                    statusEl.appendChild(h("span", "wf-status-text",
-                        (g ? g.name : "已选目录") + " · " + list.length + " 棵树" + tail));
-                } else {
-                    statusEl.appendChild(h("span", "wf-badge wf-badge--warn", "示例"));
-                    statusEl.appendChild(h("span", "wf-status-text",
-                        g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
-                            : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
-                }
-                /* 接入闪卡是必选项：闪卡攒浇水次数、用户手动浇、做题施肥。 */
-                statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",
-                    fcOn() ? "闪卡攒水 · 手动浇水 · 做题施肥" : "闪卡待接入"));
-                /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：
-                   点这一下才切到预览页，再点「确认种下」才写盘。 */
-                if (newHint && pending && !scanning) {
-                    const chip = h("button", "wf-badge wf-badge--new",
-                        (newHint.label || "词卡变化") + " " + newHint.count + " " + (newHint.unit || "处") + " · 点此查看");
-                    chip.type = "button";
-                    chip.title = "刚发现：" + newHint.words.slice(0, 8).join("、");
-                    chip.addEventListener("click", () => {
-                        if (!pending) {
-                            return;
-                        }
-                        mode = "preview";
-                        detailCard = null;
-                        review = null;
-                        render();
-                    });
-                    statusEl.appendChild(chip);
-                }
-                if (scanBtn) {
-                    scanBtn.disabled = scanning || !g;
-                    scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
-                    scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";
-                }
-                if (syncBtn) {
-                    const usable = !!g && source === "garden";
-                    syncBtn.hidden = !usable;
-                    syncBtn.disabled = !usable || syncBusy;
-                    syncBtn.textContent = syncBusy ? "同步中…" : "同步闪卡";
-                    syncBtn.title = "把新种下的词卡补进卡包（种下时会自动制卡，这里只作兜底）";
-                }
-            };
-        
-            /** 同步闪卡（兜底）：种下时已自动制卡，这里只给失败重试 / 手动补制用。 */
-            const syncFlashcards = async () => {
-                if (!flashcard || syncBusy) {
-                    return;
-                }
-                syncBusy = true;
-                renderStatus();
-                try {
-                    const r = await flashcard.ensureBound();
-                    mode = "stand";
-                    review = null;
-                    detailCard = null;
-                    if (r && r.added) {
-                        showMessage("已补制 " + r.added + " 张词卡的闪卡", 5000);
-                    }
-                } catch (e) {
-                    showMessage("同步闪卡失败：" + e.message, 6000, "error");
-                }
-                syncBusy = false;
-                renderStatus();
-                render();
-            };
-        
-            /* ---------- 浇水 / 施肥动画（纯外观，不参与调度） ---------- */
-        
-            const FX_CLASSES = ["wf-fx--water", "wf-fx--fert", "wf-fx--grow", "wf-fx--wilt"];
-            let fxSeq = 0;
-        
-            /** 清掉上一次动画残留。重绘树时也会调用，避免换树后还挂着水滴。 */
-            const clearFx = () => {
-                fxSeq++;
-                if (fxTimer) {
-                    clearTimeout(fxTimer);
-                    fxTimer = null;
-                }
-                if (fxLayer) {
-                    fxLayer.replaceChildren();
-                }
-                if (stage) {
-                    FX_CLASSES.forEach((c) => stage.classList.remove(c));
-                }
-            };
-        
-            /**
-             * 答题提交后播一段动画：洒水壶倾倒浇水 / 肥料袋撒肥，树轻微晃 / 长。
-             * 只在视觉层加 DOM 与 class —— 不改 card、store、srs，调度完全不受影响。
-             */
-            const playFx = (kind, out, opts) => {
-                if (!fxLayer || !stage) {
-                    return;
-                }
-                clearFx();
-                const isFert = kind === "fert";
-                stage.classList.add(isFert ? "wf-fx--fert" : "wf-fx--water");
-                const right = opts && opts.grow !== undefined
-                    ? !!opts.grow
-                    : !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);
-                stage.classList.add(right ? "wf-fx--grow" : "wf-fx--wilt");
-        
-                /* 壶 / 袋从右上探入并倾倒；停在树冠上方，动画结束自动退场。 */
-                const tool = h("div", "wf-fx-tool");
-                tool.appendChild(isFert ? makeFertBag() : makeWateringCan());
-                fxLayer.appendChild(tool);
-        
-                /* 从壶嘴洒出的水珠 / 从袋口撒出的颗粒：沿一段角度扇形飞出再落下。 */
-                const n = isFert ? 9 : 11;
-                for (let i = 0; i < n; i++) {
-                    const p = h("i", isFert ? "wf-fx-mote" : "wf-fx-drop");
-                    /* 每条粒子独享一条抛物线：方向、跨度、时长都错开，避免整齐地把水滴排成一列。 */
-                    const spread = (i - (n - 1) / 2) / (n - 1);      // -0.5 ~ 0.5
-                    /* 起点在壶嘴 / 袋口（位置由 CSS 的 --spout-x/--spout-y 跟着工具算），这里只加几像素散布。 */
-                    p.style.setProperty("--sx", (spread * 8).toFixed(1) + "px");
-                    p.style.setProperty("--bx", (spread * 10).toFixed(1) + "px");
-                    p.style.setProperty("--ex", (50 + spread * 12).toFixed(1) + "%");  // 终点：树冠内（略散）
-                    p.style.animationDelay = (0.42 + i * 0.075).toFixed(2) + "s";
-                    fxLayer.appendChild(p);
-                }
-                const mine = fxSeq;
-                fxTimer = setTimeout(() => {
-                    if (mine === fxSeq) {
-                        clearFx();
-                    }
-                }, 2000);
-            };
-        
-            /**
-             * 闪卡事件回传后的动画钩子。
-             * water / fert 播正向动画；again 传进来的是 null —— 重试是努力，不播掉叶。
-             * 动画仍然纯视觉，不碰 card / srs / fc，状态早在 sync.js 里回查快照算完了。
-             */
-            const flashFx = (action) => {
-                if (action === "water" || action === "fert") {
-                    playFx(action, null, {grow: true});
-                }
-            };
-        
-            /** 闪卡投影写回后的重绘钩子。 */
-            const onProjection = () => {
-                if (root) {
-                    render();
-                }
-            };
-        
-            /* ---------- 渲染：林分视图 ---------- */
-        
-            /**
-             * 量出舞台能占的高度：面板内容高度减去头 / 状态 / 底栏与内边距。
-             * 让求解器把林子铺满这块高度，而不是只画顶上 90px、下面一大片白。
-             * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。
-             */
-            const stageHeight = () => {
-                const box = root.clientHeight || 0;
-                if (!box) {
-                    return 0;
-                }
-                const chrome = (headEl ? headEl.offsetHeight : 0)
-                    + statusEl.offsetHeight + footEl.offsetHeight;
-                const padding = 22;   /* .wf-panel: padding 10px 12px 12px */
-                const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */
-                return Math.max(240, Math.round(box - chrome - padding - gaps - 4));
-            };
-        
-            /**
-             * 园区尺寸：首次测量后缓存复用。面板高度没变就不重测 —— 翻页、详情往返、
-             * 浇水复习都不该让园区尺寸浮动，只有树的排布随成长变化。
-             */
-            const measureGarden = () => {
-                if (!gardenSize) {
-                    gardenSize = {
-                        width: Math.max(320, Math.round(stage.clientWidth || 560)),
-                        height: stageHeight(),
-                    };
-                }
-                return gardenSize;
-            };
-        
-            const renderStand = () => {
-                const {list} = cards();
-                const s = store.data.settings || {};
-                const size = measureGarden();
-                const model = buildStand(list, {
-                    width: size.width,
-                    height: size.height,
-                    /* 天空带：带内不放树，悬停提示落在这里；背景画天空 + 远山 */
-                    sky: SKY_H,
-                    autoPage: s.autoPage !== false,
-                    pageSize: +s.pageSize || 0,
-                    page,
-                    aerial: s.aerial !== false,
-                    aerialK: s.aerialK == null ? 1 : +s.aerialK,
-                    lod: s.lod !== false,
-                    mycelium: s.mycelium !== false,
-                });
-                lastModel = model;
-                page = model.paging.page;
-        
-                const svg = core.buildSVG(model, {merge: true});
-                /* 天空带插到最前面当背景：地面与树都画在它上面，远景树冠自然压在山前 */
-                if (model.sky && model.sky.length) {
-                    const skyG = svgEl("g", {"class": "wf-sky"}, model.sky.map((p) => {
-                        const attrs = {d: p.d, fill: p.f};
-                        if (p.o !== undefined && p.o < 1) {
-                            attrs.opacity = String(p.o);
-                        }
-                        return svgEl("path", attrs);
-                    }));
-                    svg.insertBefore(skyG, svg.firstChild || null);
-                }
-                canvas.replaceChildren(svg);
-        
-                /* 热区：按树冠包围盒；model.trees 已按 y 排序，所以近处的热区自然压在上层 */
-                const frag = document.createDocumentFragment();
-                const byId = new Map(model.trees.map((t) => [t.id, t]));
-                model.hotspots.forEach((hs) => {
-                    const t = byId.get(hs.id);
-                    if (!t) {
-                        return;
-                    }
-                    const b = h("button", "wf-hot");
-                    b.type = "button";
-                    b.dataset.id = hs.id;
-                    b.style.left = hs.x + "px";
-                    b.style.top = hs.y + "px";
-                    b.style.width = Math.max(8, hs.w) + "px";
-                    b.style.height = Math.max(8, hs.h) + "px";
-                    b.setAttribute("aria-label", t.info.word + "，" + t.info.stage);
-                    b.addEventListener("mouseenter", () => hover(hs.id, t));
-                    b.addEventListener("mouseleave", () => hover(null));
-                    b.addEventListener("focus", () => hover(hs.id, t));
-                    b.addEventListener("blur", () => hover(null));
-                    b.addEventListener("click", () => openDetail(t.info.cardId));
-                    frag.appendChild(b);
-                });
-                hotLayer.replaceChildren(frag);
-        
-                /* 林分视图不显示树对应的文字/字母标签；单词靠悬停提示与点击详情查看 */
-                labelLayer.replaceChildren();
-        
-                renderPager(model);
-                renderMetrics(model);
-                infoEl.hidden = true;
-                tip.hidden = true;
-                stage.classList.remove("wf-dim");
-            };
-        
-            const renderPager = (model) => {
-                const p = model.paging;
-                pagerEl.replaceChildren();
-                if (p.pages <= 1) {
-                    pagerEl.hidden = true;
-                    return;
-                }
-                pagerEl.hidden = false;
-                const prev = h("button", "wf-btn", "‹");
-                prev.type = "button";
-                prev.disabled = p.page <= 1;
-                prev.title = "上一页";
-                prev.addEventListener("click", () => {
-                    page = Math.max(1, p.page - 1);
-                    render();
-                });
-                const next = h("button", "wf-btn", "›");
-                next.type = "button";
-                next.disabled = p.page >= p.pages;
-                next.title = "下一页";
-                next.addEventListener("click", () => {
-                    page = Math.min(p.pages, p.page + 1);
-                    render();
-                });
-                pagerEl.appendChild(prev);
-                pagerEl.appendChild(h("span", "wf-page", p.page + " / " + p.pages + "（共 " + p.total + " 棵）"));
-                pagerEl.appendChild(next);
-            };
-        
-            const renderMetrics = (model) => {
-                const m = model.metrics;
-                metricsEl.replaceChildren();
-                if (!m) {
-                    return;
-                }
-                const items = [
-                    ["排数", m.rows],
-                    ["平均冠宽", Math.round(m.crown) + "px"],
-                    ["同排重叠", Math.round((m.avgOv || 0) * 100) + "%"],
-                    ["遮挡", Math.round((m.minVis || 0) * 100) + "%"],
-                ];
-                items.forEach(([k, v]) => {
-                    const d = h("span", "wf-metric");
-                    d.appendChild(h("span", "wf-metric-k", k));
-                    d.appendChild(h("span", "wf-metric-v", v));
-                    metricsEl.appendChild(d);
-                });
-                if (!m.legible) {
-                    /* 两种「不可辨」要分开说：排得太密（该少放几棵），还是树本身还小（幼苗） */
-                    const auto = model.paging && model.paging.auto;
-                    metricsEl.appendChild(h("span", "wf-metric wf-metric--warn",
-                        auto && auto.relaxed ? "树还小（多为幼苗），冠宽未达成树标准" : "树太密，已不可辨"));
-                }
-            };
-        
-            /* ---------- 悬停：高亮这一棵，其余压暗，浮出词形 ---------- */
-        
-            const hover = (id, t) => {
-                canvas.querySelectorAll("g.wf-on").forEach((g) => g.classList.remove("wf-on"));
-                if (!id) {
-                    stage.classList.remove("wf-dim");
-                    tip.hidden = true;
-                    return;
-                }
-                const g = canvas.querySelector('g[data-id="' + id + '"]');
-                if (g) {
-                    g.classList.add("wf-on");
-                }
-                stage.classList.add("wf-dim");
-                tip.replaceChildren();
-                tip.appendChild(h("span", "wf-tip-word", t.info.word));
-                tip.appendChild(h("span", "wf-tip-sub",
-                    [t.info.stage, t.info.pos, t.info.fam ? ("林分 " + t.info.fam) : ""].filter(Boolean).join(" · ")));
-                tip.hidden = false;
-            };
-        
-            /* ---------- 渲染：单树详情 ---------- */
-        
-            const openDetail = (cardId) => {
-                const card = cardById(cardId);
-                if (!card) {
-                    return;
-                }
-                mode = "detail";
-                detailCard = card;
-                review = null;
-                render();
-            };
-        
-            /**
-             * 把一棵树画进画布。
-             *
-             * 详情页按**这棵树的实际包围盒**排版，不用 core.viewDetail 的固定画布。
-             *
-             * 原型的 viewDetail 是给成树设计的：画布恒为 560×600，树固定摆在 y=520（画布底部）、
-             * 放大 4.4 倍。可刚种下的幼苗只有二十几个单位高，放大后仍缩在画布最下面那一条；
-             * 面板高度有限，.wf-stage 又是 flex 项会被压缩并裁掉溢出部分 —— 结果就是「点进去一片空白」。
-             * 所以这里自己量：画布宽取面板实际宽度，缩放让树高不超过上限、冠宽不超画布，
-             * 树垂直居中，幼苗和成树都能完整显示。
-             */
-            const drawTree = (card) => {
-                clearFx();
-                const tree = core.generateTree(Object.assign(cardToParams(card), {lod: "detail", withSoil: true}));
-                const b = tree.bounds;
-                const W = Math.max(320, Math.round(stage.clientWidth || 560));
-                const PAD_X = 24;
-                const PAD_Y = 20;
-                const MAX_H = 420;
-                const natW = Math.max(1, b.maxX - b.minX);
-                const natH = Math.max(1, b.maxY - b.minY);
-                const scale = Math.min((W - PAD_X * 2) / natW, MAX_H / natH);
-                const H = Math.round(natH * scale + PAD_Y * 2);
-                const model = {
-                    w: W,
-                    h: H,
-                    trees: [Object.assign(tree, {
-                        x: W / 2 - (b.minX + b.maxX) / 2 * scale,
-                        y: PAD_Y - b.minY * scale,
-                        scale,
-                        opacity: 1,
-                        id: "t0",
-                        info: {word: card.word, stage: card.stage, cardId: card.id},
-                    })],
-                    labels: [],
-                    hotspots: [],
-                    single: true,
-                };
-                canvas.replaceChildren(core.buildSVG(model, {merge: false}));
-                hotLayer.replaceChildren();
-                labelLayer.replaceChildren();
-                tip.hidden = true;
-                stage.classList.remove("wf-dim");
-                /* 页脚保持林分态的 DOM 与高度：stageHeight() 要在返回林分时读 footEl.offsetHeight。
-                   这里若把分页栏 hidden、指标清空，页脚高度会缩水，返回后 solvePageSize 重算出
-                   不同的每页树数，页码就变了。改为由 render() 用 CSS 类整体隐藏（保留布局高度）。 */
-            };
-        
-            /** 浇水状态的人话（不暴露天数 —— 方案 §6.1）。 */
-            const waterStateText = (card) => {
-                const st = srs.dueState(card, today());
-                if (st === "new") {
-                    return "今天可以浇（还没复习过）";
-                }
-                if (st === "due") {
-                    return "今天可以浇";
-                }
-                if (st === "today") {
-                    return "今天已经浇过 —— 再练不会让树长高（防刷：同日重复不改变调度）";
-                }
-                return "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变";
-            };
-        
-            const renderDetail = () => {
-                const card = cardById(detailCard.id) || detailCard;
-                detailCard = card;
-        
-                drawTree(card);
-        
-                infoEl.replaceChildren();
-                infoEl.hidden = false;
-                const rec = srs.srsOf(card);
-                const fc = card.fc || {};
-                const grow = growth.progressOf(card.grow, today());
-                /* 掌握度会改本阶段门槛：easy/good 省水，hard/again 更渴、要多复习几次才攒得够。 */
-                const thirstTag = grow.mature ? "" : (grow.thirst > 0
-                    ? " · 掌握偏弱，多浇 " + grow.thirst + " 次"
-                    : (grow.thirst < 0 ? " · 掌握得好，少浇 1 次" : ""));
-                const waterLine = grow.mature
-                    ? "已成材，无需再浇"
-                    : ("浇水 " + grow.water + " / " + grow.waterNeed + thirstTag
-                        + (grow.bank > 0 ? " · 可浇 " + grow.bank + " 次" : " · 暂无可浇水次数")
-                        + " · 今日已浇 " + grow.waterToday + "/" + grow.dailyWaterMax
-                        + "、已攒 " + grow.bankToday + "/" + grow.dailyBankMax
-                        + "（最多囤 " + grow.bankCap + " 次）");
-                const fertLine = grow.mature
-                    ? "已成材，无需再施"
-                    : (grow.unlocked
-                        ? "施肥 " + grow.fert + " / " + grow.fertNeed + "（做题答对一次施一次）"
-                        : "浇水满 " + grow.waterNeed + " 次后解锁施肥");
-                const reviewRow = fcOn()
-                    ? ["闪卡", fc.reps
-                        ? ("复习 " + fc.reps + " 次 · 重试 " + fc.lapses + " 次")
-                        : "还没复习过"]
-                    : ["复习", rec.reps + rec.lapses > 0
-                        ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")
-                        : "还没复习过"];
-                const rows = [
-                    ["词形", card.word],
-                    ["词性", card.pos],
-                    ["阶段", card.stage],
-                    ["叶量", card.leafTier],
-                    ["浇水", waterLine],
-                    ["施肥", fertLine],
-                    ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],
-                    ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],
-                    ["词根", card.root || "—"],
-                    ["语源", card.etym || "—"],
-                    ["词缀", card.affix || "—"],
-                    reviewRow,
-                ];
-                if (!fcOn()) {
-                    /* legacy 仍要告诉用户「今天能不能浇」，那套调度提示原样保留。 */
-                    rows.push(["复习状态", waterStateText(card)]);
-                }
-                rows.forEach(([k, v]) => {
-                    const r = h("div", "wf-row");
-                    r.appendChild(h("span", "wf-row-k", k));
-                    r.appendChild(h("span", "wf-row-v", v));
-                    infoEl.appendChild(r);
-                });
-        
-                /* 解析出来的原文：种下之后才看得到（示例词表没有 text） */
-                const t = card.text || {};
-                const textRows = [];
-                if (t.ipa) {
-                    textRows.push(["音标", t.ipa]);
-                }
-                if (t.sense && t.sense.length) {
-                    textRows.push(["释义", t.sense.join("；")]);
-                }
-                if (t.memo) {
-                    textRows.push(["记忆", t.memo]);
-                }
-                if (t.collocation && t.collocation.length) {
-                    textRows.push(["搭配", t.collocation.slice(0, 4).join("；")]);
-                }
-                if (card.extra && card.extra.length) {
-                    textRows.push(["未识别", card.extra.map((e) => e.title).join("、")]);
-                }
-                textRows.forEach(([k, v]) => {
-                    const r = h("div", "wf-row wf-row--text");
-                    r.appendChild(h("span", "wf-row-k", k));
-                    r.appendChild(h("span", "wf-row-v", v));
-                    infoEl.appendChild(r);
-                });
-        
-                const actions = h("div", "wf-actions");
-                const back = h("button", "wf-btn", "返回林分");
-                back.type = "button";
-                back.addEventListener("click", () => {
-                    mode = "stand";
-                    detailCard = null;
-                    review = null;
-                    render();
-                });
-                actions.appendChild(back);
-        
-                const own = cards().source === "garden";
-                if (fcOn()) {
-                    /* 浇水 = 玩家手动动作：消耗一次 bank → 播洒水壶动画 → water +1。
-                       次数来自每一次闪卡评分（含 again/hard），每卡每天最多攒 3 次、最多囤 9 次；
-                       一天可浇多次，但每卡每天最多浇 3 次；评分同时按掌握度调本阶段门槛。 */
-                    const canWater = own && !grow.mature && grow.canWater > 0 && !!flashcard;
-                    /* 没有次数时，这个按钮就是「去复习这张卡」的入口：
-                       打开思源原生闪卡复习，第一张就是这棵树对应的卡（钉卡，见 sync.reviewCard）。 */
-                    const noBank = own && !grow.mature && grow.waterLeftToday > 0 && grow.bank <= 0
-                        && !!flashcard && typeof flashcard.reviewCard === "function";
-                    const waterLabel = grow.mature ? "已成材"
-                        : (grow.waterLeftToday <= 0 ? "浇水（今日已满）"
-                            : (grow.bank > 0 ? "浇水（今日可浇 " + grow.canWater + " 次）" : "没水了 · 复习这张卡"));
-                    const water = h("button", "wf-btn wf-btn--primary", waterLabel);
-                    water.type = "button";
-                    water.disabled = !(canWater || noBank);
-                    water.title = !own
-                        ? "示例词表没有对应闪卡 —— 先种下自己的词"
-                        : (grow.mature
-                            ? "这棵树已经成材，不用再浇"
-                            : (grow.waterLeftToday <= 0
-                                ? "今天这棵树已浇满 " + grow.dailyWaterMax + " 次，明天再来"
-                                : (grow.bank > 0
-                                    ? "消耗一次浇水次数给这棵树浇水；每天最多浇 " + grow.dailyWaterMax
-                                      + " 次，次数在思源闪卡每次复习后获得（每天最多攒 " + grow.dailyBankMax + " 次）"
-                                    : "没有可浇水次数 —— 点这里打开思源闪卡复习，第一张就是这棵树对应的卡；"
-                                      + "评一次就攒一次（每天最多攒 " + grow.dailyBankMax + " 次）")));
-                    /* 钉卡入口：打开原生复习并把这棵树对应的卡顶到第一位；失败时按原因给提示。 */
-                    const reviewThisCard = () => {
-                        if (!flashcard || typeof flashcard.reviewCard !== "function") {
-                            showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");
-                            return;
-                        }
-                        Promise.resolve(flashcard.reviewCard(card.id)).then((r) => {
-                            if (r && r.ok) {
-                                return;
-                            }
-                            const tip = !r ? "打开闪卡复习失败"
-                                : (r.reason === "off" ? "还没接入闪卡"
-                                    : (r.reason === "nocard" ? "这张词卡还没做成闪卡 —— 稍等自动制卡后再试"
-                                        : (r.reason === "deck" ? "还没建好词林卡包"
-                                            : (r.reason === "noopen" ? "请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习"
-                                                : (r.message || "打开闪卡复习失败")))));
-                            showMessage(tip, 5000, "info");
-                        }).catch((e) => showMessage("打开闪卡复习失败：" + e.message, 6000, "error"));
-                    };
-                    water.addEventListener("click", () => {
-                        if (!canWater && noBank) {
-                            reviewThisCard();
-                            return;
-                        }
-                        /* sync 默认会先重绘（onProjection）再播动画（flashFx），顺序已保证。 */
-                        const r = flashcard && flashcard.useWater(card.id);
-                        if (!r || !r.counted) {
-                            const tip = r && r.reason === "mature" ? "这棵树已经成材"
-                                : (r && r.reason === "today"
-                                    ? "今天这棵树已浇满 " + grow.dailyWaterMax + " 次，明天再来"
-                                    : "没有可浇水次数，先去闪卡复习攒次数（每天最多攒 " + grow.dailyBankMax + " 次）");
-                            showMessage(tip, 5000, "info");
-                            return;
-                        }
-                        if (r.leveled) {
-                            showMessage("这棵树长成了「" + growth.stageName(r.card && r.card.grow) + "」！", 4000, "info");
-                        }
-                    });
-                    actions.appendChild(water);
-        
-                    /* 复习整个词林卡包：按到期队列走，不钉卡（想只复习某棵树就用上面的按钮）。 */
-                    const go = h("button", "wf-btn", "复习全部闪卡");
-                    go.type = "button";
-                    go.disabled = !own;
-                    go.title = own
-                        ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数（每卡每天最多 "
-                          + grow.dailyBankMax + " 次、最多囤 " + grow.bankCap + " 次），每天最多浇 "
-                          + grow.dailyWaterMax + " 次。简单/良好让树更省水，困难/重试让它更渴、需要更多复习"
-                        : "示例词表没有对应闪卡 —— 先种下自己的词";
-                    go.addEventListener("click", () => {
-                        if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {
-                            return;
-                        }
-                        const bar = (typeof document !== "undefined" && document.getElementById)
-                            ? document.getElementById("barRiffCard") : null;
-                        if (bar && typeof bar.click === "function") {
-                            bar.click();
-                        } else {
-                            showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");
-                        }
-                    });
-                    actions.appendChild(go);
-        
-                    /* 施肥 = 词林自己出题（填空 / 选择），答对一次施一次肥；浇水进度未满则先提示浇水。 */
-                    const fert = h("button", "wf-btn", grow.mature ? "已施肥满" : "做题施肥");
-                    fert.type = "button";
-                    fert.disabled = !own || grow.mature || !grow.unlocked;
-                    fert.title = !own
-                        ? "示例词表不能施肥 —— 先种下自己的词"
-                        : (grow.mature
-                            ? "这棵树已经成材"
-                            : (grow.unlocked
-                                ? "用词林的填空题复习，答对一次给这棵树施一次肥"
-                                : "先用闪卡攒次数、把这棵树浇满 " + grow.waterNeed + " 次水，才解锁施肥"));
-                    fert.addEventListener("click", () => {
-                        if (!grow.unlocked) {
-                            showMessage("先去闪卡攒次数、把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");
-                            return;
-                        }
-                        startReview(card, "fert");
-                    });
-                    actions.appendChild(fert);
-                } else {
-                    /* 浇水 = 复习（legacy）。示例词表不是用户的词，不让浇。 */
-                    const st = srs.dueState(card, today());
-                    const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");
-                    water.type = "button";
-                    water.disabled = !own;
-                    water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";
-                    water.addEventListener("click", () => startReview(card, "water"));
-                    actions.appendChild(water);
-        
-                    /* 施肥 = 填空复习（单词挖空，把空填好）。与浇水共用防刷规则，题型不同。 */
-                    const fert = h("button", "wf-btn", st === "new" || st === "due" ? "施肥" : "再填一次");
-                    fert.type = "button";
-                    fert.disabled = !own;
-                    fert.title = own ? "施肥就是拼写复习：把单词里挖掉的一段填上" : "示例词表不能施肥 —— 先种下自己的词";
-                    fert.addEventListener("click", () => startReview(card, "fert"));
-                    actions.appendChild(fert);
-                }
-        
-                if (DOC_ID_RE.test(card.id)) {
-                    const open = h("button", "wf-btn", "打开词卡文档");
-                    open.type = "button";
-                    open.addEventListener("click", () => {
-                        openTab({app, doc: {id: card.id}});
-                    });
-                    actions.appendChild(open);
-                }
-                infoEl.appendChild(actions);
-            };
-        
-            /* ---------- 浇水复习 ---------- */
-        
-            /**
-             * 出题。**提交答案之前不碰 store** —— 题只是摆在面板上。
-             * 出不了题（没有释义栏 / 园里没有别的词当干扰项）就明说，不编题。
-             */
-            const startReview = (card, kind) => {
-                kind = kind === "fert" ? "fert" : "water";
-                const quiz = kind === "fert"
-                    ? srs.buildFillQuiz(card, store.data.cards || {}, today())
-                    : srs.buildQuiz(card, store.data.cards || {}, today());
-                if (!quiz.ok) {
-                    showMessage(quiz.reason === "noSense"
-                        ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"
-                        : quiz.reason === "noDistractor"
-                            ? "园里没有别的词可以当干扰项，先多种几棵再来"
-                            : "这个词挖不出唯一的空 —— 换个词试试", 5000, "error");
-                    return;
-                }
-                review = {cardId: card.id, kind, quiz, revealed: false, picked: null, result: null, input: ""};
-                mode = "review";
-                render();
-            };
-        
-            /** 提交答案：闪卡模式下施肥走 growth（做题答对才计数）；legacy 才用 srs.applyReview()。 */
-            const submitReview = async (rating) => {
-                if (!review || review.result) {
-                    return;
-                }
-                const card = cardById(review.cardId);
-                if (!card) {
-                    review = null;
-                    mode = "stand";
-                    render();
-                    return;
-                }
-                const right = rating >= srs.RATE.HAZY;
-                if (fcOn() && flashcard) {
-                    /* 双轨：词林做题 = 施肥。答题结果与成长回执都从 recordQuiz 拿。 */
-                    const r = flashcard.recordQuiz(card.id, right, {quiet: true}) || {};
-                    review.result = {
-                        effective: !!r.counted,
-                        counted: !!r.counted,
-                        card: r.card,
-                        reason: r.reason || (right ? "ok" : "wrong"),
-                        effects: {
-                            rating,
-                            grow: true,
-                            leveled: !!r.leveled,
-                            waterNeed: growth.progressOf(r.card && r.card.grow).waterNeed,
-                            fertNeed: growth.progressOf(r.card && r.card.grow).fertNeed,
-                        },
-                    };
-                    review.picked = rating;
-                    render();
-                    if (mode === "review" && right) {
-                        playFx("fert", null, {grow: true});
-                    }
-                    return;
-                }
-                /* legacy：保留原来的自出题复习，srs 那一套照旧。 */
-                const out = srs.applyReview(card, rating, today());
-                if (out.effective) {
-                    store.data.cards[card.id] = out.card;
-                    store.data.ledger = store.data.ledger || {water: 0, fert: 0, fruits: []};
-                    const key = review.kind === "fert" ? "fert" : "water";
-                    store.data.ledger[key] = (store.data.ledger[key] | 0) + 1;
-                    try {
-                        await store.save();
-                    } catch (e) {
-                        showMessage("保存失败：" + e.message, 6000, "error");
-                    }
-                }
-                review.result = out;
-                review.picked = rating;
-                render();
-                if (mode === "review") {
-                    playFx(review && review.kind, out);
-                }
-            };
-        
-            const renderReview = () => {
-                const card = cardById(review.cardId);
-                if (!card) {
-                    review = null;
-                    mode = "stand";
-                    renderStand();
-                    return;
-                }
-                /* 树上不显示词形；回忆题翻面前也不显示 —— 面板上的词形一律不画 */
-                drawTree(card);
-        
-                const q = review.quiz;
-                infoEl.replaceChildren();
-                infoEl.hidden = false;
-        
-                const isFert = review.kind === "fert";
-                const box = h("div", "wf-quiz");
-                box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));
-                box.appendChild(h("div", "wf-quiz-note", fcOn()
-                    ? "做题答对施一次肥，攒够浇水 + 施肥才长到下一阶段；答错不惩罚。"
-                    : "答对才让树变化。"));
-        
-                if (review.result) {
-                    const out = review.result;
-                    const eff = out.effects;
-                    box.appendChild(h("div", "wf-quiz-prompt", isFert ? q.prompt : (q.type === "认识" ? q.word : q.prompt)));
-                    if (isFert) {
-                        box.appendChild(h("div", "wf-quiz-answer", "填：" + q.answer + " → " + q.word));
-                    } else if (q.type === "认识") {
-                        box.appendChild(h("div", "wf-quiz-answer", "释义：" + q.answer));
-                    } else {
-                        box.appendChild(h("div", "wf-quiz-answer", "词形：" + q.word + (q.ipa ? "  " + q.ipa : "")));
-                    }
-                    const right = review.picked >= srs.RATE.HAZY;
-                    box.appendChild(h("div", "wf-quiz-result" + (right ? " wf-quiz-result--ok" : " wf-quiz-result--bad"),
-                        resultText(out, isFert)));
-                    const actions = h("div", "wf-actions");
-                    const again = h("button", "wf-btn wf-btn--primary", "看看这棵树");
-                    again.type = "button";
-                    again.addEventListener("click", () => {
-                        const id = review.cardId;
-                        review = null;
-                        mode = "detail";
-                        detailCard = cardById(id);
-                        render();
-                    });
-                    actions.appendChild(again);
-                    const toStand = h("button", "wf-btn", "返回林分");
-                    toStand.type = "button";
-                    toStand.addEventListener("click", () => {
-                        review = null;
-                        mode = "stand";
-                        detailCard = null;
-                        render();
-                    });
-                    actions.appendChild(toStand);
-                    box.appendChild(actions);
-                    infoEl.appendChild(box);
-                    return;
-                }
-        
-                if (isFert) {
-                    /* 填空：词形挖掉一段，填回去。提示给词性与释义，音标作为辅助。 */
-                    box.appendChild(h("div", "wf-quiz-word wf-quiz-mask", q.prompt));
-                    if (q.pos) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
-                    }
-                    if (q.hint) {
-                        const hint = q.hint.length > 90 ? q.hint.slice(0, 89) + "…" : q.hint;
-                        box.appendChild(h("div", "wf-quiz-sub", hint));
-                    }
-                    if (q.ipa) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.ipa));
-                    }
-                    const input = h("input", "wf-fill-input");
-                    input.type = "text";
-                    input.placeholder = "填入挖掉的 " + q.blanks + " 个字母";
-                    input.autocomplete = "off";
-                    input.spellcheck = false;
-                    input.value = review.input || "";
-                    input.addEventListener("input", () => {
-                        review.input = input.value;
-                    });
-                    const go = () => {
-                        const inputEl = box.querySelector(".wf-fill-input");
-                        const val = inputEl ? inputEl.value : (review.input || "");
-                        const right = srs.checkFill(q, val);
-                        submitReview(right ? srs.RATE.GOOD : srs.RATE.LOST);
-                    };
-                    input.addEventListener("keydown", (e) => {
-                        if (e.key === "Enter") {
-                            go();
-                        }
-                    });
-                    box.appendChild(input);
-                    const bar = h("div", "wf-actions");
-                    const ok = h("button", "wf-btn wf-btn--primary", "提交");
-                    ok.type = "button";
-                    ok.addEventListener("click", go);
-                    bar.appendChild(ok);
-                    box.appendChild(bar);
-                } else if (q.type === "认识") {
-                    box.appendChild(h("div", "wf-quiz-word", q.word));
-                    if (q.pos) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
-                    }
-                    const list = h("div", "wf-quiz-options");
-                    q.options.forEach((opt) => {
-                        const b = h("button", "wf-quiz-opt", opt.text);
-                        b.type = "button";
-                        b.addEventListener("click", () => submitReview(opt.correct ? srs.RATE.GOOD : srs.RATE.LOST));
-                        list.appendChild(b);
-                    });
-                    box.appendChild(list);
-                } else {
-                    box.appendChild(h("div", "wf-quiz-prompt", q.prompt));
-                    if (q.pos) {
-                        box.appendChild(h("div", "wf-quiz-sub", q.pos));
-                    }
-                    if (!review.revealed) {
-                        const flip = h("button", "wf-btn wf-btn--primary", "翻面");
-                        flip.type = "button";
-                        flip.addEventListener("click", () => {
-                            review.revealed = true;
-                            render();
-                        });
-                        const bar = h("div", "wf-actions");
-                        bar.appendChild(flip);
-                        box.appendChild(bar);
-                    } else {
-                        box.appendChild(h("div", "wf-quiz-word", q.word));
-                        if (q.ipa) {
-                            box.appendChild(h("div", "wf-quiz-sub", q.ipa));
-                        }
-                        const bar = h("div", "wf-actions");
-                        [[srs.RATE.GOOD, "记得"], [srs.RATE.HAZY, "模糊"], [srs.RATE.LOST, "忘了"]].forEach(([rate, label]) => {
-                            const b = h("button", "wf-btn", label);
-                            b.type = "button";
-                            b.addEventListener("click", () => submitReview(rate));
-                            bar.appendChild(b);
-                        });
-                        box.appendChild(bar);
-                    }
-                }
-        
-                const quit = h("div", "wf-actions");
-                const cancel = h("button", "wf-btn", isFert ? "不填了" : "不浇了");
-                cancel.type = "button";
-                cancel.addEventListener("click", () => {
-                    const id = review.cardId;
-                    review = null;
-                    mode = "detail";
-                    detailCard = cardById(id);
-                    render();
-                });
-                quit.appendChild(cancel);
-                box.appendChild(quit);
-        
-                infoEl.appendChild(box);
-            };
-        
-            /** 结算结果的人话。闪卡模式讲双轨进度，legacy 讲阶段 / 叶量。 */
-            const resultText = (out, isFert) => {
-                if (fcOn()) {
-                    const e = out.effects || {};
-                    if (e.leveled) {
-                        return "浇水与施肥都攒够了 —— 这棵树长成了「" + (out.card ? out.card.stage : "下一阶段") + "」！";
-                    }
-                    if (!out.counted) {
-                        return e.reason === "need-water"
-                            ? "先用闪卡攒次数、把这棵树浇满 " + e.waterNeed + " 次水，才能施肥 —— 这次先记下这份努力。"
-                            : "今天这一项已经做过了，明天再来 —— 树今天不会变。";
-                    }
-                    return "答对了 —— 施肥 +1，攒够就会长到下一阶段。";
-                }
-                if (!out.effective) {
-                    return out.reason === "today"
-                        ? (isFert ? "今天已经施过肥了" : "今天已经浇过这棵树了")
-                            + " —— 再练不会让它长高（同日重复复习不改变调度）。"
-                        : "还没到复习的时候 —— 提前复习不会缩短间隔，树不变。";
-                }
-                const e = out.effects;
-                if (e.rating < srs.RATE.HAZY) {
-                    return "没记住 —— 掉了几片叶（" + e.leafFrom + " → " + e.leafTo + "），明天再来。";
-                }
-                if (e.direction === "up") {
-                    return "答对了 —— 这棵树长了一点（" + e.stageFrom + " → " + e.stageTo
-                        + "，叶量 " + e.leafFrom + " → " + e.leafTo + "）。";
-                }
-                return "答对了 —— 记下了，间隔拉长后下次再浇（阶段 " + e.stageFrom + "，叶量 " + e.leafFrom + "）。";
-            };
-        
-            /* ---------- 总渲染 ---------- */
-        
-            const render = () => {
-                if (!root) {
-                    return;
-                }
-                renderStatus();
-                const isPreview = mode === "preview" && pending;
-                const quietFoot = mode === "detail" || mode === "review";
-                previewEl.hidden = !isPreview;
-                stage.hidden = !!isPreview;
-                footEl.hidden = !!isPreview;
-                /* 详情/复习时隐藏页脚，但用 visibility 而非 display:none 保留布局高度 ——
-                   stageHeight() 依赖 footEl.offsetHeight 求画布高度，页脚高度一缩水，返回林分后
-                   分页求解就会变，页码跟着错。 */
-                if (quietFoot && !isPreview) {
-                    footEl.classList.add("wf-foot--quiet");
-                } else {
-                    footEl.classList.remove("wf-foot--quiet");
-                }
-                if (isPreview) {
-                    infoEl.hidden = true;
-                    renderPreview();
-                    return;
-                }
-                if (mode === "review" && review) {
-                    renderReview();
-                    return;
-                }
-                if (mode === "detail" && detailCard) {
-                    renderDetail();
-                } else {
-                    mode = "stand";
-                    renderStand();
-                }
-            };
-        
-            /* ---------- 扫描预览 → 确认种下 ---------- */
-        
-            /**
-             * 扫一遍园目录，把解析结果停在 pending 里给用户看。
-             * 这一步**不写 store** —— 预览页上点「确认种下」才写。
-             */
-            const scan = async () => {
-                const g = store.data.garden;
-                if (!g) {
-                    showMessage("先选择园目录", 3000, "error");
-                    return;
-                }
-                if (scanning) {
-                    return;
-                }
-                scanning = true;
-                renderStatus();
-                try {
-                    const result = await scanGarden(g.notebook, g.path);
-                    pending = {
-                        garden: g,
-                        result,
-                        merged: mergeCards(store.data.cards, result.cards, {keepRemoved: true}),
-                        at: Date.now(),
-                    };
-                    newHint = null;
-                    mode = "preview";
-                    detailCard = null;
-                    review = null;
-                } catch (e) {
-                    console.error("[word-forest] 扫描失败：", e);
-                    showMessage("扫描失败：" + e.message, 6000, "error");
-                } finally {
-                    scanning = false;
-                }
-                render();
-            };
-        
-            /** 用户点头：把预览里的结果写进插件状态并落盘。 */
-            const confirmPlant = async () => {
-                if (!pending) {
-                    return;
-                }
-                const {garden, result, merged} = pending;
-                const n = Object.keys(merged.cards).length;
-                store.data.cards = merged.cards;
-                store.data.garden = Object.assign({}, garden, {
-                    plantedAt: new Date().toISOString(),
-                    plantedCount: n,
-                    lastStats: result.stats,
-                });
-                try {
-                    await store.save();
-                } catch (e) {
-                    showMessage("保存失败：" + e.message, 6000, "error");
-                    return;
-                }
-                pending = null;
-                newHint = null;
-                review = null;
-                mode = "stand";
-                page = 1;
-                detailCard = null;
-                render();
-                showMessage("新种下 " + merged.added.length + " 棵（园内共 " + n + " 棵"
-                    + " · 形态有变 " + merged.updated.length + " · 园里已删（树保留）" + merged.removed.length + "）", 5000, "info");
-        
-                /* 接入闪卡是必选项：种下后立刻把新词卡做成思源闪卡，不等用户点按钮。 */
-                if (flashcard && merged.added.length) {
-                    flashcard.ensureBound().catch((e) => {
-                        showMessage("自动制卡失败：" + e.message + "（可点「同步闪卡」重试）", 6000, "error");
-                    });
-                }
-            };
-        
-            const cancelPreview = () => {
-                pending = null;
-                newHint = null;
-                review = null;
-                mode = "stand";
-                render();
-            };
-        
-            /**
-             * 监听到新增 / 修改 / 删除：后台重扫一遍，真有形态变化才停在 pending 里提示。
-             * 删除绝不移除树 —— mergeCards 用 keepRemoved，删掉的卡连同记忆状态原样保留。
-             * 这里也不自动写 store —— 和手动扫描同一条规则：提示 → 预览 → 点「确认种下」才落盘。
-             */
-            const onGardenChange = async (events) => {
-                if (!root || autoScanning || !events || !events.length) {
-                    return;
-                }
-                const g = store.data.garden;
-                /* 已有待确认结果（可能是用户自己扫出来的）就不覆盖；正在看预览更不打扰。 */
-                if (!g || pending || mode === "preview") {
-                    return;
-                }
-                autoScanning = true;
-                try {
-                    const result = await scanGarden(g.notebook, g.path);
-                    const merged = mergeCards(store.data.cards, result.cards, {keepRemoved: true});
-                    const ids = new Set();
-                    events.forEach((e) => {
-                        if (!e) {
-                            return;
-                        }
-                        (e.ids || (e.id ? [e.id] : [])).forEach((id) => ids.add(String(id)));
-                    });
-                    const hasCreate = events.some((e) => e && e.kind === "create");
-                    const hasDelete = events.some((e) => e && e.kind === "delete");
-                    /* 首次扫描时 merged.added 是整片园 —— 提示里只报这次事件新建的那几张。 */
-                    const added = ids.size ? merged.added.filter((id) => ids.has(id)) : merged.added;
-                    const changed = added.concat(merged.updated);
-                    if (!changed.length) {
-                        if (hasDelete) {
-                            showMessage("词林：词卡已删除，对应的树保留不变", 4000, "info");
-                        }
-                        return;     // 分组 / 空文档，或只是没改到形态
-                    }
-                    const onlyNew = hasCreate && !merged.updated.length && changed.length === added.length;
-                    pending = {garden: g, result, merged, at: Date.now()};
-                    newHint = {
-                        count: changed.length,
-                        words: changed.map((id) => merged.cards[id] && merged.cards[id].word).filter(Boolean),
-                        label: onlyNew ? "新单词" : "词卡变化",
-                        unit: onlyNew ? "棵" : "处",
-                    };
-                    renderStatus();
-                    showMessage("词林：发现 " + changed.length + (onlyNew ? " 棵新树" : " 处词卡变化")
-                        + "，点侧栏提示查看并种下", 6000, "info");
-                } catch (e) {
-                    console.error("[word-forest] 词卡变化后台重扫失败：", e);
-                } finally {
-                    autoScanning = false;
-                }
-            };
-        
-            const renderPreview = () => {
-                const {garden, result, merged} = pending;
-                const stats = result.stats || {};
-                /* 预览与按钮都只算「待种下」的新卡，已种下的树不重复计入。
-                   诊断组（引用 / 漂移 / 缺栏）仍展示整园解析情况，那是解析器体检，不是种树清单。 */
-                const toPlant = merged.added.length;
-                const freshStats = pendingStats(result.cards, merged.added);
-                previewEl.replaceChildren();
-                previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));
-                previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));
-        
-                const gridOf = (rows) => {
-                    const grid = h("div", "wf-preview-grid");
-                    rows.forEach(([k, v]) => {
-                        const cell = h("div", "wf-preview-cell");
-                        cell.appendChild(h("span", "wf-preview-k", k));
-                        cell.appendChild(h("span", "wf-preview-v", String(v)));
-                        grid.appendChild(cell);
-                    });
-                    return grid;
-                };
-        
-                const groups = previewGroups(stats);
-                /* 第一组换成「待种下」口径：只数这次要点确认才新增的卡。
-                   后面的诊断组（跳过 / 引用 / 漂移 / 缺栏）仍用全园 stats —— 那是解析器体检表。 */
-                groups[0] = {
-                    key: "cards",
-                    title: "待种下的新词卡",
-                    rows: [
-                        ["文档", freshStats.docs],
-                        ["词卡", freshStats.cards],
-                        ["单词", freshStats.words],
-                        ["短语", freshStats.phrases],
-                        ["专有名词", freshStats.properNouns],
-                    ],
-                    note: "只统计这次要点确认才新增的卡；已种下的 " + Object.keys(store.data.cards || {}).length + " 棵树不计入。",
-                };
-                groups.forEach((g) => {
-                    const box = h("div", "wf-preview-group");
-                    box.appendChild(h("div", "wf-preview-gtitle", g.title));
-                    box.appendChild(gridOf(g.rows));
-                    if (g.note) {
-                        box.appendChild(h("div", "wf-preview-note", g.note));
-                    }
-                    previewEl.appendChild(box);
-                });
-        
-                /* 与已种下的卡合并的预演 —— 重扫不该丢复习进度 */
-                const have = Object.keys(store.data.cards || {}).length;
-                if (have) {
-                    const box = h("div", "wf-preview-group");
-                    box.appendChild(h("div", "wf-preview-gtitle", "与已种下的 " + have + " 棵合并"));
-                    box.appendChild(gridOf([
-                        ["新增", merged.added.length],
-                        ["形态有变", merged.updated.length],
-                        ["原样保留", merged.kept.length],
-                        ["园里已删（树保留）", merged.removed.length],
-                    ]));
-                    box.appendChild(h("div", "wf-preview-note",
-                        "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；文档删掉后这棵树也留着。"));
-                    previewEl.appendChild(box);
-                }
-        
-                /* 抽样只看这次要新种的卡 —— 已种下的树不该混进来。 */
-                const newCards = {};
-                merged.added.forEach((id) => {
-                    if (result.cards[id]) {
-                        newCards[id] = result.cards[id];
-                    }
-                });
-                const sample = sampleOf(newCards, 6);
-                if (sample.length) {
-                    const box = h("div", "wf-preview-group");
-                    box.appendChild(h("div", "wf-preview-gtitle", "新词抽样：看看认得对不对"));
-                    sample.forEach((s) => {
-                        const row = h("div", "wf-preview-sample");
-                        row.appendChild(h("span", "wf-preview-word", s.word));
-                        row.appendChild(h("span", "wf-preview-pos", s.pos));
-                        row.appendChild(h("span", "wf-preview-sense", [s.ipa, s.sense].filter(Boolean).join("  ")));
-                        box.appendChild(row);
-                    });
-                    previewEl.appendChild(box);
-                }
-        
-                const actions = h("div", "wf-actions");
-                /* 主数字只报未播种的新卡。没有新卡但形态有变时仍要能确认（否则监听到的修改落不了盘），
-                   这时文案写明「只更新、不新种」，按钮文案仍以「确认种下 0 棵」开头保持可预期。 */
-                const changes = merged.updated.length + merged.removed.length;
-                let okLabel;
-                if (toPlant > 0) {
-                    okLabel = "确认种下 " + toPlant + " 棵";
-                } else if (changes > 0) {
-                    okLabel = "确认种下 0 棵（只更新 " + changes + " 处）";
-                } else {
-                    okLabel = "没有新词可种";
-                }
-                const ok = h("button", "wf-btn wf-btn--primary", okLabel);
-                ok.type = "button";
-                ok.disabled = toPlant <= 0 && changes <= 0;
-                ok.addEventListener("click", confirmPlant);
-                const cancel = h("button", "wf-btn", "取消");
-                cancel.type = "button";
-                cancel.addEventListener("click", cancelPreview);
-                actions.appendChild(ok);
-                actions.appendChild(cancel);
-                previewEl.appendChild(actions);
-            };
-        
-            /* ---------- 选园目录 ---------- */
-        
-            const openPicker = async () => {
-                let notebooks = [];
-                try {
-                    const d = await api.lsNotebooks();
-                    notebooks = ((d && d.notebooks) || []).filter((n) => !n.closed);
-                } catch (e) {
-                    showMessage("读取笔记本失败：" + e.message, 6000, "error");
-                    return;
-                }
-                if (!notebooks.length) {
-                    showMessage("没有可用的笔记本", 4000, "error");
-                    return;
-                }
-        
-                const dialog = new Dialog({
-                    title: "选择园目录（词卡所在的目录）",
-                    content: '<div class="wf-picker" data-role="picker"></div>',
-                    width: "560px",
-                    height: "480px",
-                });
-                const box = dialog.element.querySelector('[data-role="picker"]');
-                const side = h("div", "wf-picker-side");
-                const main = h("div", "wf-picker-main");
-                box.appendChild(side);
-                box.appendChild(main);
-        
-                let notebook = notebooks[0];
-                let path = "/";
-                let trail = [];
-        
-                const choose = async () => {
-                    const name = trail.length ? trail[trail.length - 1].name : notebook.name;
-                    store.data.garden = {
-                        notebook: notebook.id,
-                        notebookName: notebook.name,
-                        path,
-                        name,
-                    };
-                    try {
-                        await store.save();
-                    } catch (e) {
-                        showMessage("保存失败：" + e.message, 6000, "error");
-                        return;
-                    }
-                    dialog.destroy();
-                    pending = null;
-                    newHint = null;
-                    page = 1;
-                    mode = "stand";
-                    render();
-                    showMessage("已选园目录：" + name + " —— 点「扫描预览」看解析结果，确认后种下", 4000, "info");
-                };
-        
-                const drawMain = async () => {
-                    main.replaceChildren();
-                    main.appendChild(h("div", "wf-picker-path",
-                        notebook.name + (trail.length ? " / " + trail.map((t) => t.name).join(" / ") : "")));
-                    const bar = h("div", "wf-actions");
-                    const here = h("button", "wf-btn wf-btn--primary", "就选这里");
-                    here.type = "button";
-                    here.addEventListener("click", choose);
-                    bar.appendChild(here);
-                    if (trail.length) {
-                        const up = h("button", "wf-btn", "上一级");
-                        up.type = "button";
-                        up.addEventListener("click", () => {
-                            trail.pop();
-                            path = trail.length ? trail[trail.length - 1].path : "/";
-                            drawMain();
-                        });
-                        bar.appendChild(up);
-                    }
-                    main.appendChild(bar);
-        
-                    const list = h("div", "wf-picker-list");
-                    main.appendChild(list);
-                    let docs = [];
-                    try {
-                        docs = await listDocs(notebook.id, path);
-                    } catch (e) {
-                        list.appendChild(h("div", "wf-empty", "读取文档失败：" + e.message));
-                        return;
-                    }
-                    const here2 = docs.filter((d) => d.depth === (trail.length ? trail.length : 0));
-                    if (!here2.length) {
-                        list.appendChild(h("div", "wf-empty", "这里没有文档"));
-                        return;
-                    }
-                    here2.forEach((d) => {
-                        const row = h("button", "wf-picker-row");
-                        row.type = "button";
-                        row.appendChild(h("span", "wf-picker-name", d.name));
-                        row.addEventListener("click", () => {
-                            trail.push({name: d.name, path: d.path});
-                            path = d.path;
-                            drawMain();
-                        });
-                        list.appendChild(row);
-                    });
-                };
-        
-                const drawSide = () => {
-                    side.replaceChildren();
-                    side.appendChild(h("div", "wf-picker-title", "笔记本"));
-                    notebooks.forEach((n) => {
-                        const row = h("button", "wf-picker-row" + (n.id === notebook.id ? " wf-on" : ""));
-                        row.type = "button";
-                        row.appendChild(h("span", "wf-picker-name", n.name));
-                        row.addEventListener("click", () => {
-                            notebook = n;
-                            path = "/";
-                            trail = [];
-                            drawSide();
-                            drawMain();
-                        });
-                        side.appendChild(row);
-                    });
-                };
-        
-                drawSide();
-                await drawMain();
-            };
-        
-            /* ---------- 挂载 / 卸载 ---------- */
-        
-            const mount = (element) => {
-                root = h("div", "wf-panel");
-        
-                const head = h("div", "wf-head");
-                head.appendChild(h("div", "wf-title", "词林"));
-                const actions = h("div", "wf-actions");
-                const pick = h("button", "wf-btn", "选择园目录");
-                pick.type = "button";
-                pick.addEventListener("click", openPicker);
-                actions.appendChild(pick);
-                scanBtn = h("button", "wf-btn wf-btn--primary", "扫描预览");
-                scanBtn.type = "button";
-                scanBtn.addEventListener("click", scan);
-                actions.appendChild(scanBtn);
-                syncBtn = h("button", "wf-btn", "接入闪卡");
-                syncBtn.type = "button";
-                syncBtn.addEventListener("click", syncFlashcards);
-                actions.appendChild(syncBtn);
-                head.appendChild(actions);
-                headEl = head;
-                root.appendChild(head);
-        
-                statusEl = h("div", "wf-status");
-                root.appendChild(statusEl);
-        
-                stage = h("div", "wf-stage");
-                canvas = h("div", "wf-canvas");
-                fxLayer = h("div", "wf-fx-layer");
-                hotLayer = h("div", "wf-hot-layer");
-                labelLayer = h("div", "wf-label-layer");
-                tip = h("div", "wf-tip");
-                tip.hidden = true;
-                stage.appendChild(canvas);
-                stage.appendChild(fxLayer);
-                stage.appendChild(hotLayer);
-                stage.appendChild(labelLayer);
-                stage.appendChild(tip);
-                root.appendChild(stage);
-        
-                infoEl = h("div", "wf-info");
-                infoEl.hidden = true;
-                root.appendChild(infoEl);
-        
-                previewEl = h("div", "wf-preview");
-                previewEl.hidden = true;
-                root.appendChild(previewEl);
-        
-                footEl = h("div", "wf-foot");
-                pagerEl = h("div", "wf-pager");
-                metricsEl = h("div", "wf-metrics");
-                footEl.appendChild(pagerEl);
-                footEl.appendChild(metricsEl);
-                root.appendChild(footEl);
-        
-                element.replaceChildren(root);
-                render();
-        
-                /* 首帧：能读到高度就直接铺满；读不到就交给 ResizeObserver 在布局就绪那一刻补绘。
-                   两条路都走 ensureStandFits 的去重，不会重复渲染。 */
-                ensureStandFits();
-                if (typeof ResizeObserver !== "undefined") {
-                    ro = new ResizeObserver(() => ensureStandFits());
-                    ro.observe(root);
-                }
-                return root;
-            };
-        
-            /**
-             * 面板高度一就绪就按真实高度重绘林分。
-             * mount 那一刻 root.clientHeight 常为 0（dock 还没量好），stageHeight() 退回 0，
-             * 求解器只能画自然高度的几行。这里等到布局稳定再绘一次，用户看到的「第一帧」
-             * 就是铺满整块面板的版本，而不是先薄薄几行再跳变。
-             */
-            const ensureStandFits = () => {
-                if (!root || mode !== "stand") {
-                    return;
-                }
-                const h = Math.round(root.clientHeight || 0);
-                const w = Math.max(320, Math.round(stage.clientWidth || 560));
-                const changed = h !== lastFittedH || !gardenSize || w !== gardenSize.width;
-                if (!h || !changed) {
-                    return;
-                }
-                lastFittedH = h;
-                /* 面板真的变了尺寸（首次就绪 / 用户拖 dock）：丢弃旧园区尺寸，下一次绘制重测。
-                   翻页与详情往返不会走到这里（h 没变），园区缓存保持不动。 */
-                gardenSize = null;
-                clearTimeout(resizeTimer);
-                render();
-            };
-        
-            const resize = () => {
-                if (!root || mode !== "stand") {
-                    return;
-                }
-                /* dock 报尺寸变化时给浏览器一帧完成布局；但首次拿到高度要立刻铺满 */
-                clearTimeout(resizeTimer);
-                resizeTimer = setTimeout(ensureStandFits, 20);
-            };
-        
-            const destroy = () => {
-                clearTimeout(resizeTimer);
-                if (ro) {
-                    ro.disconnect();
-                    ro = null;
-                }
-                lastFittedH = 0;
-                gardenSize = null;
-                pending = null;
-                review = null;
-                syncBusy = false;
-                if (root && root.parentNode) {
-                    root.parentNode.removeChild(root);
-                }
-                root = null;
-            };
-        
-            return {mount, render, resize, destroy, flashFx, onProjection, onGardenChange};
-        };
-        
+        /**        
+         * 侧栏面板：园目录状态 + 扫描预览 / 确认种下 + 林分视图 + 单树详情 + 浇水复习。        
+         *        
+         * 原则 3「不打扰」：面板默认安静 —— 平时不标单词，指到哪棵树才高亮并浮出词形；        
+         * 原则 4「外观与调度解耦」：这里只读词卡与设置，不改任何记忆状态 —— 除了浇水复习那一条路，        
+         * 而那条路只调 srs.applyReview()，调度规则不在面板里另写一份。        
+         *        
+         * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。        
+         * 里程碑二（浇水复习）：详情页两条浇水路——「答题浇水」出题（认识 / 回忆）、答对立刻浇（每天 3 次）；        
+         *   「次数浇水」消耗闪卡攒的浇水次数（无上限）；施肥消耗闪卡攒的施肥次数。        
+         *        
+         * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前        
+         * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。        
+         */        
+        const core = require("./core.js");        
+        const {buildStand} = require("./stand.js");        
+        const {sampleCards, cardToParams} = require("./cards.js");        
+        const {listDocs, scanGarden} = require("./parser.js");        
+        const {mergeCards, previewGroups, pendingStats, sampleOf, freshCount} = require("./plant.js");        
+        const srs = require("./srs.js");        
+        const growth = require("./growth.js");        
+        const api = require("./api.js");        
+        const {Dialog, showMessage, openTab} = require("siyuan");        
+                
+        /** 思源文档 ID 的形状：20260203172307-865ooqk。示例词卡没有文档 ID，用它区分。 */        
+        const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;        
+                
+        const h = (tag, cls, text) => {        
+            const e = document.createElement(tag);        
+            if (cls) {        
+                e.className = cls;        
+            }        
+            if (text !== undefined && text !== null) {        
+                e.textContent = String(text);        
+            }        
+            return e;        
+        };        
+                
+        /* 动画用的 SVG 小工具。纯装饰，不参与任何逻辑；测试桩里 createElementNS 会回落到假元素。 */        
+        const SVG_NS = "http://www.w3.org/2000/svg";        
+        /**        
+         * 林分视图顶部的天空带高度（像素）。        
+         * 整片林子下移这么多、带内不放树：悬停的单词提示固定浮在左上角，落在天空里，        
+         * 再也不会盖住靠近上边缘的树苗；带内画天空与远山（白天），不再是一片空白。        
+         * 昼夜切换以后按显示时间选主题（stand.js 的 SKY_THEMES），这里只管高度。        
+         */        
+        const SKY_H = 72;        
+        const svgEl = (tag, attrs, kids) => {        
+            const e = document.createElementNS(SVG_NS, tag);        
+            if (attrs) {        
+                Object.keys(attrs).forEach((k) => e.setAttribute(k, attrs[k]));        
+            }        
+            if (kids) {        
+                kids.forEach((c) => e.appendChild(c));        
+            }        
+            return e;        
+        };        
+                
+        /**        
+         * 动画插画的固定色板（方案 §9.6：插画用固定色，不跟主题走）。        
+         * 只用纯色块：没有描边、没有渐变、没有投影 —— 体积感靠暗 / 主 / 亮三层色块叠出来。        
+         */        
+        const FX_COLORS = {        
+            canDark: "#2f6f6a",        
+            canMain: "#4f8f8a",        
+            canLight: "#8fc4b9",        
+            canHi: "#c9e6de",        
+            water: "#6fb7d9",        
+            waterLight: "#a9d8ee",        
+            bagDark: "#8a6a3f",        
+            bagMain: "#c9a66b",        
+            bagLight: "#e6cf9a",        
+            bagFold: "#f1e3bd",        
+            leaf: "#5f9e77",        
+            leafLight: "#a8d5b5",        
+        };        
+                
+        /** 工具倾倒后，壶嘴 / 袋口相对工具左上角的落点（像素）。由 viewBox 坐标 + 旋转角实算。 */        
+        const SPOUT_AT = {        
+            water: {x: 3, y: 93},        
+            fert: {x: 20, y: 88},        
+        };        
+                
+        /**        
+         * 一把扁平色块的洒水壶：提手 + 壶嘴 + 壶身 + 壶口沿 + 花洒头。        
+         * 视角朝左（壶嘴在左），配 CSS 旋转成倾倒状。全程纯色块，无描边。        
+         */        
+        const makeWateringCan = () => {        
+            const C = FX_COLORS;        
+            const g = svgEl("g", null, [        
+                /* 提手：外弧 + 内弧围成一条实心环带（描边画不出粗细均匀的环，直接用色块） */        
+                svgEl("path", {d: "M46 28 C46 4 86 4 86 28 L80 28 C80 12 52 12 52 28 Z", fill: C.canDark}),        
+                /* 壶嘴：上亮下暗两层 */        
+                svgEl("path", {d: "M36 38 L8 27 L6 39 L36 60 Z", fill: C.canLight}),        
+                svgEl("path", {d: "M36 52 L7 37 L6 39 L36 60 Z", fill: C.canMain}),        
+                /* 壶身 */        
+                svgEl("rect", {x: 34, y: 28, width: 58, height: 54, rx: 10, fill: C.canMain}),        
+                /* 壶身暗面：右侧一块色块，体积感靠分层而不是渐变 */        
+                svgEl("path", {d: "M74 28 h8 a10 10 0 0 1 10 10 v34 a10 10 0 0 1 -10 10 h-8 Z", fill: C.canDark}),        
+                /* 壶口沿 */        
+                svgEl("rect", {x: 30, y: 22, width: 66, height: 10, rx: 5, fill: C.canLight}),        
+                /* 高光块 */        
+                svgEl("rect", {x: 42, y: 38, width: 8, height: 26, rx: 4, fill: C.canHi, opacity: "0.7"}),        
+                /* 花洒头 */        
+                svgEl("ellipse", {cx: 6, cy: 33, rx: 6, ry: 10, transform: "rotate(18 6 33)", fill: C.canDark}),        
+            ]);        
+            [[4, 29], [7, 28], [3, 35], [7, 34]].forEach(([cx, cy]) => {        
+                g.appendChild(svgEl("circle", {cx, cy, r: 1.3, fill: C.canHi}));        
+            });        
+            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [g]);        
+        };        
+                
+        /**        
+         * 一袋扁平色块的肥料：袋身 + 右侧暗面 + 折边袋口 + 一片叶标。        
+         * 不写文字（字在 100px 左右的尺寸上只剩色块），改用叶标表示「养分」。        
+         */        
+        const makeFertBag = () => {        
+            const C = FX_COLORS;        
+            return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [        
+                svgEl("path", {d: "M32 30 L86 30 L80 82 L38 82 Z", fill: C.bagMain}),        
+                svgEl("path", {d: "M68 30 L86 30 L80 82 L64 82 Z", fill: C.bagDark}),        
+                svgEl("path", {d: "M29 23 L89 23 L86 31 L32 31 Z", fill: C.bagLight}),        
+                svgEl("path", {d: "M29 23 L89 23 L88 27 L30 27 Z", fill: C.bagFold}),        
+                svgEl("path", {d: "M56 42 C48 48 48 62 56 70 C64 62 64 48 56 42 Z", fill: C.leaf}),        
+                svgEl("path", {d: "M55 46 h2 v22 h-2 Z", fill: C.leafLight}),        
+            ]);        
+        };        
+                
+        /**        
+         * @param ctx {{store: Object, app: Object}}        
+         */        
+        const createPanel = (ctx) => {        
+            const store = ctx.store;        
+            const app = ctx.app;        
+            /** 闪卡联动控制器（sync.js）；没接入时 legacy 行为完全不变。 */        
+            const flashcard = ctx.flashcard || null;        
+            /** 「今天」由外部注入（测试用），默认取本机日期。调度只看日期，不看时刻。 */        
+            const today = () => (typeof ctx.today === "function" ? ctx.today() : ctx.today) || srs.todayStr(new Date());        
+                
+            let root = null;        
+            let headEl = null;        
+            let stage = null;        
+            let canvas = null;        
+            let hotLayer = null;        
+            let labelLayer = null;        
+            /* 浇水 / 施肥的动画层：只做视觉反馈，不参与调度、不碰 store。 */        
+            let fxLayer = null;        
+            let fxTimer = null;        
+            let tip = null;        
+            let statusEl = null;        
+            let pagerEl = null;        
+            let metricsEl = null;        
+            let infoEl = null;        
+            let footEl = null;        
+            let previewEl = null;        
+            let scanBtn = null;        
+            let syncBtn = null;        
+            let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满        
+            let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘        
+            /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，        
+               园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到        
+               面板真的变了（用户改 dock 大小）才重测。树苗成长导致的排布变化仍每次重算。 */        
+            let gardenSize = null;  // {width, height}        
+                
+            let page = 1;        
+            let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习        
+            let detailCard = null;        
+            let sampleCache = null;        
+            let lastModel = null;        
+            let resizeTimer = null;        
+            /** 扫描结果（未确认）：{garden, result, merged, at}。确认前不碰 store。 */        
+            let pending = null;        
+            /** 监听到新文档后台重扫后的待确认提示：{count, words}。仍走 pending → 确认种下。 */        
+            let newHint = null;        
+            let scanning = false;        
+            let syncBusy = false;        
+            let autoScanning = false;   // 后台重扫串行，避免连续建文档时几次扫描互相覆盖        
+            /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。        
+             *  闪卡模式下只有 kind='water'（答题浇水，认识/回忆），答对立刻浇水、每天 3 次；        
+             *  施肥不再出题，改为按钮直接消耗次数。legacy 模式仍保留 'fert' 填空施肥。 */        
+            let review = null;        
+                
+            /* ---------- 数据来源 ---------- */        
+                
+            const cards = () => {        
+                const own = Object.values(store.data.cards || {});        
+                if (own.length) {        
+                    return {list: own, source: "garden"};        
+                }        
+                if (!sampleCache) {        
+                    sampleCache = sampleCards();        
+                }        
+                return {list: sampleCache, source: "sample"};        
+            };        
+                
+            /** 按 ID 取当前那份卡（复习会换掉对象，所以每次都重新取，别缓存引用）。 */        
+            const cardById = (id) => cards().list.find((c) => c.id === id);        
+                
+            /** 当前是否处于「思源闪卡主导」模式。legacy 下所有旧路径照旧。 */        
+            const fcOn = () => !!(flashcard && typeof flashcard.isOn === "function" && flashcard.isOn());        
+                
+            /* ---------- 渲染：状态栏 ---------- */        
+                
+            const renderStatus = () => {        
+                const {list, source} = cards();        
+                const g = store.data.garden;        
+                statusEl.replaceChildren();        
+                if (source === "garden") {        
+                    statusEl.appendChild(h("span", "wf-badge wf-badge--ok", "园"));        
+                    const fresh = freshCount(store.data.cards || {});        
+                    const tail = fresh === list.length        
+                        ? " · 全部待复习（都还是幼苗）"        
+                        : (fresh ? " · " + fresh + " 棵待复习" : "");        
+                    statusEl.appendChild(h("span", "wf-status-text",        
+                        (g ? g.name : "已选目录") + " · " + list.length + " 棵树" + tail));        
+                } else {        
+                    statusEl.appendChild(h("span", "wf-badge wf-badge--warn", "示例"));        
+                    statusEl.appendChild(h("span", "wf-status-text",        
+                        g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")        
+                            : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));        
+                }        
+                /* 接入闪卡是必选项：闪卡攒浇水/施肥次数、答题或次数浇水、施肥消耗次数。 */        
+                statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",        
+                    fcOn() ? "闪卡攒次数 · 答题/次数浇水 · 次数施肥" : "闪卡待接入"));        
+                /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：        
+                   点这一下才切到预览页，再点「确认种下」才写盘。 */        
+                if (newHint && pending && !scanning) {        
+                    const chip = h("button", "wf-badge wf-badge--new",        
+                        (newHint.label || "词卡变化") + " " + newHint.count + " " + (newHint.unit || "处") + " · 点此查看");        
+                    chip.type = "button";        
+                    chip.title = "刚发现：" + newHint.words.slice(0, 8).join("、");        
+                    chip.addEventListener("click", () => {        
+                        if (!pending) {        
+                            return;        
+                        }        
+                        mode = "preview";        
+                        detailCard = null;        
+                        review = null;        
+                        render();        
+                    });        
+                    statusEl.appendChild(chip);        
+                }        
+                if (scanBtn) {        
+                    scanBtn.disabled = scanning || !g;        
+                    scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";        
+                    scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";        
+                }        
+                if (syncBtn) {        
+                    const usable = !!g && source === "garden";        
+                    syncBtn.hidden = !usable;        
+                    syncBtn.disabled = !usable || syncBusy;        
+                    syncBtn.textContent = syncBusy ? "同步中…" : "同步闪卡";        
+                    syncBtn.title = "把新种下的词卡补进卡包（种下时会自动制卡，这里只作兜底）";        
+                }        
+            };        
+                
+            /** 同步闪卡（兜底）：种下时已自动制卡，这里只给失败重试 / 手动补制用。 */        
+            const syncFlashcards = async () => {        
+                if (!flashcard || syncBusy) {        
+                    return;        
+                }        
+                syncBusy = true;        
+                renderStatus();        
+                try {        
+                    const r = await flashcard.ensureBound();        
+                    mode = "stand";        
+                    review = null;        
+                    detailCard = null;        
+                    if (r && r.added) {        
+                        showMessage("已补制 " + r.added + " 张词卡的闪卡", 5000);        
+                    }        
+                } catch (e) {        
+                    showMessage("同步闪卡失败：" + e.message, 6000, "error");        
+                }        
+                syncBusy = false;        
+                renderStatus();        
+                render();        
+            };        
+                
+            /* ---------- 浇水 / 施肥动画（纯外观，不参与调度） ---------- */        
+                
+            const FX_CLASSES = ["wf-fx--water", "wf-fx--fert", "wf-fx--grow", "wf-fx--wilt"];        
+            let fxSeq = 0;        
+                
+            /** 清掉上一次动画残留。重绘树时也会调用，避免换树后还挂着水滴。 */        
+            const clearFx = () => {        
+                fxSeq++;        
+                if (fxTimer) {        
+                    clearTimeout(fxTimer);        
+                    fxTimer = null;        
+                }        
+                if (fxLayer) {        
+                    fxLayer.replaceChildren();        
+                }        
+                if (stage) {        
+                    FX_CLASSES.forEach((c) => stage.classList.remove(c));        
+                }        
+            };        
+                
+            /**        
+             * 答题提交后播一段动画：洒水壶倾倒浇水 / 肥料袋撒肥，树轻微晃 / 长。        
+             * 只在视觉层加 DOM 与 class —— 不改 card、store、srs，调度完全不受影响。        
+             *        
+             * 动画遵守方案 §9.6 的两条纪律：        
+             *   · 插画只用**纯色块**（无描边 / 无渐变 / 无投影），体积感靠暗、主、亮三层色块；        
+             *   · 动画只用 **transform 与 opacity**，不动 top / left / filter —— 位置在 JS 里算成像素，        
+             *     粒子从壶嘴到落点走一条 transform 抛物线。        
+             */        
+            const playFx = (kind, out, opts) => {        
+                if (!fxLayer || !stage) {        
+                    return;        
+                }        
+                clearFx();        
+                const isFert = kind === "fert";        
+                stage.classList.add(isFert ? "wf-fx--fert" : "wf-fx--water");        
+                const right = opts && opts.grow !== undefined        
+                    ? !!opts.grow        
+                    : !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);        
+                stage.classList.add(right ? "wf-fx--grow" : "wf-fx--wilt");        
+                
+                /* 舞台尺寸：真实布局读不到（测试桩 / 首帧）时退回一个合理值，动画照常播。 */        
+                const W = fxLayer.clientWidth || stage.clientWidth || 560;        
+                const H = fxLayer.clientHeight || stage.clientHeight || 420;        
+                const toolRight = Math.round(W * 0.24);        
+                const spout = SPOUT_AT[isFert ? "fert" : "water"];        
+                /* 工具宽 118px、倾倒时停在 top:0 —— 壶嘴 / 袋口的绝对落点就是下面这个点。 */        
+                const spoutX = W - toolRight - 118 + spout.x;        
+                const spoutY = spout.y;        
+                fxLayer.style.setProperty("--tool-right", toolRight + "px");        
+                fxLayer.style.setProperty("--spout-x", spoutX + "px");        
+                fxLayer.style.setProperty("--spout-y", spoutY + "px");        
+                
+                /* 壶 / 袋从右上探入并倾倒；停在树冠上方，动画结束自动退场。 */        
+                const tool = h("div", "wf-fx-tool");        
+                tool.appendChild(isFert ? makeFertBag() : makeWateringCan());        
+                fxLayer.appendChild(tool);        
+                
+                /* 落点：水洒在树冠上，肥撒在树根处。 */        
+                const landX = W * 0.5;        
+                const landY = H * (isFert ? 0.72 : 0.58);        
+                
+                /* 从壶嘴洒出的水珠 / 从袋口撒出的颗粒：起点、途中、终点三个点都算成像素位移。 */        
+                const n = isFert ? 9 : 11;        
+                const tones = isFert        
+                    ? [FX_COLORS.bagMain, FX_COLORS.bagDark, FX_COLORS.leaf]        
+                    : [FX_COLORS.water, FX_COLORS.water, FX_COLORS.waterLight];        
+                for (let i = 0; i < n; i++) {        
+                    const p = h("i", isFert ? "wf-fx-mote" : "wf-fx-drop");        
+                    /* 每条粒子独享一条抛物线：方向、跨度、时长都错开，避免整齐地把水滴排成一列。 */        
+                    const spread = (i - (n - 1) / 2) / Math.max(1, n - 1);      // -0.5 ~ 0.5        
+                    const sx = spread * 8;        
+                    const sy = spread * 4;        
+                    const ex = landX + spread * W * 0.12 - spoutX;        
+                    const ey = landY + spread * (isFert ? 6 : 10) - spoutY;        
+                    const mx = sx + (ex - sx) * 0.12;        
+                    const my = sy + (ey - sy) * 0.12;        
+                    p.style.setProperty("--sx", sx.toFixed(1) + "px");        
+                    p.style.setProperty("--sy", sy.toFixed(1) + "px");        
+                    p.style.setProperty("--mx", mx.toFixed(1) + "px");        
+                    p.style.setProperty("--my", my.toFixed(1) + "px");        
+                    p.style.setProperty("--ex", ex.toFixed(1) + "px");        
+                    p.style.setProperty("--ey", ey.toFixed(1) + "px");        
+                    p.style.setProperty("--c", tones[i % tones.length]);        
+                    p.style.animationDelay = (0.42 + i * 0.075).toFixed(2) + "s";        
+                    fxLayer.appendChild(p);        
+                }        
+                
+                /* 落点反馈：一圈水渍 / 一点养分渗进土里 —— 同样是纯色块 + transform / opacity。 */        
+                const land = h("i", isFert ? "wf-fx-soak" : "wf-fx-splash");        
+                land.style.setProperty("left", landX.toFixed(1) + "px");        
+                land.style.setProperty("top", landY.toFixed(1) + "px");        
+                land.style.animationDelay = (isFert ? "1.05" : "1.0") + "s";        
+                fxLayer.appendChild(land);        
+                
+                const mine = fxSeq;        
+                fxTimer = setTimeout(() => {        
+                    if (mine === fxSeq) {        
+                        clearFx();        
+                    }        
+                }, 2400);        
+            };        
+                
+            /**        
+             * 闪卡事件回传后的动画钩子。        
+             * water / fert 播正向动画；again 传进来的是 null —— 重试是努力，不播掉叶。        
+             * 动画仍然纯视觉，不碰 card / srs / fc，状态早在 sync.js 里回查快照算完了。        
+             */        
+            const flashFx = (action) => {        
+                if (action === "water" || action === "fert") {        
+                    playFx(action, null, {grow: true});        
+                }        
+            };        
+                
+            /** 闪卡投影写回后的重绘钩子。 */        
+            const onProjection = () => {        
+                if (root) {        
+                    render();        
+                }        
+            };        
+                
+            /* ---------- 渲染：林分视图 ---------- */        
+                
+            /**        
+             * 量出舞台能占的高度：面板内容高度减去头 / 状态 / 底栏与内边距。        
+             * 让求解器把林子铺满这块高度，而不是只画顶上 90px、下面一大片白。        
+             * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。        
+             */        
+            const stageHeight = () => {        
+                const box = root.clientHeight || 0;        
+                if (!box) {        
+                    return 0;        
+                }        
+                const chrome = (headEl ? headEl.offsetHeight : 0)        
+                    + statusEl.offsetHeight + footEl.offsetHeight;        
+                const padding = 22;   /* .wf-panel: padding 10px 12px 12px */        
+                const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */        
+                return Math.max(240, Math.round(box - chrome - padding - gaps - 4));        
+            };        
+                
+            /**        
+             * 园区尺寸：首次测量后缓存复用。面板高度没变就不重测 —— 翻页、详情往返、        
+             * 浇水复习都不该让园区尺寸浮动，只有树的排布随成长变化。        
+             */        
+            const measureGarden = () => {        
+                if (!gardenSize) {        
+                    gardenSize = {        
+                        width: Math.max(320, Math.round(stage.clientWidth || 560)),        
+                        height: stageHeight(),        
+                    };        
+                }        
+                return gardenSize;        
+            };        
+                
+            const renderStand = () => {        
+                const {list} = cards();        
+                const s = store.data.settings || {};        
+                const size = measureGarden();        
+                const model = buildStand(list, {        
+                    width: size.width,        
+                    height: size.height,        
+                    /* 天空带：带内不放树，悬停提示落在这里；背景画天空 + 远山 */        
+                    sky: SKY_H,        
+                    autoPage: s.autoPage !== false,        
+                    pageSize: +s.pageSize || 0,        
+                    page,        
+                    aerial: s.aerial !== false,        
+                    aerialK: s.aerialK == null ? 1 : +s.aerialK,        
+                    lod: s.lod !== false,        
+                    mycelium: s.mycelium !== false,        
+                });        
+                lastModel = model;        
+                page = model.paging.page;        
+                
+                const svg = core.buildSVG(model, {merge: true});        
+                /* 天空带插到最前面当背景：地面与树都画在它上面，远景树冠自然压在山前 */        
+                if (model.sky && model.sky.length) {        
+                    const skyG = svgEl("g", {"class": "wf-sky"}, model.sky.map((p) => {        
+                        const attrs = {d: p.d, fill: p.f};        
+                        if (p.o !== undefined && p.o < 1) {        
+                            attrs.opacity = String(p.o);        
+                        }        
+                        return svgEl("path", attrs);        
+                    }));        
+                    svg.insertBefore(skyG, svg.firstChild || null);        
+                }        
+                canvas.replaceChildren(svg);        
+                
+                /* 热区：按树冠包围盒；model.trees 已按 y 排序，所以近处的热区自然压在上层 */        
+                const frag = document.createDocumentFragment();        
+                const byId = new Map(model.trees.map((t) => [t.id, t]));        
+                model.hotspots.forEach((hs) => {        
+                    const t = byId.get(hs.id);        
+                    if (!t) {        
+                        return;        
+                    }        
+                    const b = h("button", "wf-hot");        
+                    b.type = "button";        
+                    b.dataset.id = hs.id;        
+                    b.style.left = hs.x + "px";        
+                    b.style.top = hs.y + "px";        
+                    b.style.width = Math.max(8, hs.w) + "px";        
+                    b.style.height = Math.max(8, hs.h) + "px";        
+                    b.setAttribute("aria-label", t.info.word + "，" + t.info.stage);        
+                    b.addEventListener("mouseenter", () => hover(hs.id, t));        
+                    b.addEventListener("mouseleave", () => hover(null));        
+                    b.addEventListener("focus", () => hover(hs.id, t));        
+                    b.addEventListener("blur", () => hover(null));        
+                    b.addEventListener("click", () => openDetail(t.info.cardId));        
+                    frag.appendChild(b);        
+                });        
+                hotLayer.replaceChildren(frag);        
+                
+                /* 林分视图不显示树对应的文字/字母标签；单词靠悬停提示与点击详情查看 */        
+                labelLayer.replaceChildren();        
+                
+                renderPager(model);        
+                renderMetrics(model);        
+                infoEl.hidden = true;        
+                tip.hidden = true;        
+                stage.classList.remove("wf-dim");        
+            };        
+                
+            const renderPager = (model) => {        
+                const p = model.paging;        
+                pagerEl.replaceChildren();        
+                if (p.pages <= 1) {        
+                    pagerEl.hidden = true;        
+                    return;        
+                }        
+                pagerEl.hidden = false;        
+                const prev = h("button", "wf-btn", "‹");        
+                prev.type = "button";        
+                prev.disabled = p.page <= 1;        
+                prev.title = "上一页";        
+                prev.addEventListener("click", () => {        
+                    page = Math.max(1, p.page - 1);        
+                    render();        
+                });        
+                const next = h("button", "wf-btn", "›");        
+                next.type = "button";        
+                next.disabled = p.page >= p.pages;        
+                next.title = "下一页";        
+                next.addEventListener("click", () => {        
+                    page = Math.min(p.pages, p.page + 1);        
+                    render();        
+                });        
+                pagerEl.appendChild(prev);        
+                pagerEl.appendChild(h("span", "wf-page", p.page + " / " + p.pages + "（共 " + p.total + " 棵）"));        
+                pagerEl.appendChild(next);        
+            };        
+                
+            const renderMetrics = (model) => {        
+                const m = model.metrics;        
+                metricsEl.replaceChildren();        
+                if (!m) {        
+                    return;        
+                }        
+                const items = [        
+                    ["排数", m.rows],        
+                    ["平均冠宽", Math.round(m.crown) + "px"],        
+                    ["同排重叠", Math.round((m.avgOv || 0) * 100) + "%"],        
+                    ["遮挡", Math.round((m.minVis || 0) * 100) + "%"],        
+                ];        
+                items.forEach(([k, v]) => {        
+                    const d = h("span", "wf-metric");        
+                    d.appendChild(h("span", "wf-metric-k", k));        
+                    d.appendChild(h("span", "wf-metric-v", v));        
+                    metricsEl.appendChild(d);        
+                });        
+                if (!m.legible) {        
+                    /* 两种「不可辨」要分开说：排得太密（该少放几棵），还是树本身还小（幼苗） */        
+                    const auto = model.paging && model.paging.auto;        
+                    metricsEl.appendChild(h("span", "wf-metric wf-metric--warn",        
+                        auto && auto.relaxed ? "树还小（多为幼苗），冠宽未达成树标准" : "树太密，已不可辨"));        
+                }        
+            };        
+                
+            /* ---------- 悬停：高亮这一棵，其余压暗，浮出词形 ---------- */        
+                
+            const hover = (id, t) => {        
+                canvas.querySelectorAll("g.wf-on").forEach((g) => g.classList.remove("wf-on"));        
+                if (!id) {        
+                    stage.classList.remove("wf-dim");        
+                    tip.hidden = true;        
+                    return;        
+                }        
+                const g = canvas.querySelector('g[data-id="' + id + '"]');        
+                if (g) {        
+                    g.classList.add("wf-on");        
+                }        
+                stage.classList.add("wf-dim");        
+                tip.replaceChildren();        
+                tip.appendChild(h("span", "wf-tip-word", t.info.word));        
+                tip.appendChild(h("span", "wf-tip-sub",        
+                    [t.info.stage, t.info.pos, t.info.fam ? ("林分 " + t.info.fam) : ""].filter(Boolean).join(" · ")));        
+                tip.hidden = false;        
+            };        
+                
+            /* ---------- 渲染：单树详情 ---------- */        
+                
+            const openDetail = (cardId) => {        
+                const card = cardById(cardId);        
+                if (!card) {        
+                    return;        
+                }        
+                mode = "detail";        
+                detailCard = card;        
+                review = null;        
+                render();        
+            };        
+                
+            /**        
+             * 把一棵树画进画布。        
+             *        
+             * 详情页按**这棵树的实际包围盒**排版，不用 core.viewDetail 的固定画布。        
+             *        
+             * 原型的 viewDetail 是给成树设计的：画布恒为 560×600，树固定摆在 y=520（画布底部）、        
+             * 放大 4.4 倍。可刚种下的幼苗只有二十几个单位高，放大后仍缩在画布最下面那一条；        
+             * 面板高度有限，.wf-stage 又是 flex 项会被压缩并裁掉溢出部分 —— 结果就是「点进去一片空白」。        
+             * 所以这里自己量：画布宽取面板实际宽度，缩放让树高不超过上限、冠宽不超画布，        
+             * 树垂直居中，幼苗和成树都能完整显示。        
+             */        
+            const drawTree = (card) => {        
+                clearFx();        
+                const tree = core.generateTree(Object.assign(cardToParams(card), {lod: "detail", withSoil: true}));        
+                const b = tree.bounds;        
+                const W = Math.max(320, Math.round(stage.clientWidth || 560));        
+                const PAD_X = 24;        
+                const PAD_Y = 20;        
+                const MAX_H = 420;        
+                const natW = Math.max(1, b.maxX - b.minX);        
+                const natH = Math.max(1, b.maxY - b.minY);        
+                const scale = Math.min((W - PAD_X * 2) / natW, MAX_H / natH);        
+                const H = Math.round(natH * scale + PAD_Y * 2);        
+                const model = {        
+                    w: W,        
+                    h: H,        
+                    trees: [Object.assign(tree, {        
+                        x: W / 2 - (b.minX + b.maxX) / 2 * scale,        
+                        y: PAD_Y - b.minY * scale,        
+                        scale,        
+                        opacity: 1,        
+                        id: "t0",        
+                        info: {word: card.word, stage: card.stage, cardId: card.id},        
+                    })],        
+                    labels: [],        
+                    hotspots: [],        
+                    single: true,        
+                };        
+                const svg = core.buildSVG(model, {merge: false});        
+                /* 把「地块」（土块 / 投影 / 草石）与「植株」拆成两层：        
+                   浇水 / 施肥动画只让植株动，土块必须钉在地上不跟着晃。        
+                   buildSVG 在 merge:false 下按 tree.prims 顺序一图元一个 path，两边下标一一对应。 */        
+                const treeG = Array.from(svg.children || []).find((c) => c && c.dataset && c.dataset.id === "t0");        
+                if (treeG) {        
+                    const still = svgEl("g", {class: "wf-tree-still"});        
+                    const plant = svgEl("g", {class: "wf-tree-plant"});        
+                    still.classList.add("wf-tree-still");        
+                    plant.classList.add("wf-tree-plant");        
+                    const STILL_KINDS = {soil: 1, shadow: 1, grass: 1, stone: 1};        
+                    Array.from(treeG.children || []).forEach((node, i) => {        
+                        const kind = (tree.prims[i] && tree.prims[i].k) || "";        
+                        node.setAttribute("data-kind", kind);        
+                        (STILL_KINDS[kind] ? still : plant).appendChild(node);        
+                    });        
+                    treeG.replaceChildren(still, plant);        
+                }        
+                canvas.replaceChildren(svg);        
+                hotLayer.replaceChildren();        
+                labelLayer.replaceChildren();        
+                tip.hidden = true;        
+                stage.classList.remove("wf-dim");        
+                /* 页脚保持林分态的 DOM 与高度：stageHeight() 要在返回林分时读 footEl.offsetHeight。        
+                   这里若把分页栏 hidden、指标清空，页脚高度会缩水，返回后 solvePageSize 重算出        
+                   不同的每页树数，页码就变了。改为由 render() 用 CSS 类整体隐藏（保留布局高度）。 */        
+            };        
+                
+            /** 浇水状态的人话（不暴露天数 —— 方案 §6.1）。 */        
+            const waterStateText = (card) => {        
+                const st = srs.dueState(card, today());        
+                if (st === "new") {        
+                    return "今天可以浇（还没复习过）";        
+                }        
+                if (st === "due") {        
+                    return "今天可以浇";        
+                }        
+                if (st === "today") {        
+                    return "今天已经浇过 —— 再练不会让树长高（防刷：同日重复不改变调度）";        
+                }        
+                return "还没到浇水的时候 —— 提前复习不会缩短间隔，树不变";        
+            };        
+                
+            const renderDetail = () => {        
+                const card = cardById(detailCard.id) || detailCard;        
+                detailCard = card;        
+                
+                drawTree(card);        
+                
+                infoEl.replaceChildren();        
+                infoEl.hidden = false;        
+                const rec = srs.srsOf(card);        
+                const fc = card.fc || {};        
+                const grow = growth.progressOf(card.grow, today());        
+                /* 掌握度会改本阶段门槛：easy/good 省水，hard/again 更渴、要多复习几次才攒得够。 */        
+                const thirstTag = grow.mature ? "" : (grow.thirst > 0        
+                    ? " · 掌握偏弱，多浇 " + grow.thirst + " 次"        
+                    : (grow.thirst < 0 ? " · 掌握得好，少浇 1 次" : ""));        
+                const waterLine = grow.mature        
+                    ? "已成材，无需再浇"        
+                    : ("浇水 " + grow.water + " / " + grow.waterNeed + thirstTag        
+                        + " · 次数浇水可浇 " + grow.bank + " 次、答题浇水今日还可 " + grow.quizLeft        
+                        + " 次 · 今日已浇 " + grow.waterToday + " 次、已攒 " + grow.bankToday + " 次");        
+                const fertLine = grow.mature        
+                    ? "已成材，无需再施"        
+                    : (grow.unlocked        
+                        ? "施肥 " + grow.fert + " / " + grow.fertNeed + "（可施 " + grow.fertBank + " 次）"        
+                        : "浇水满 " + grow.waterNeed + " 次后解锁施肥");        
+                const reviewRow = fcOn()        
+                    ? ["闪卡", fc.reps        
+                        ? ("复习 " + fc.reps + " 次 · 重试 " + fc.lapses + " 次")        
+                        : "还没复习过"]        
+                    : ["复习", rec.reps + rec.lapses > 0        
+                        ? ("答对 " + rec.reps + " 次 · 答错 " + rec.lapses + " 次")        
+                        : "还没复习过"];        
+                const rows = [        
+                    ["词形", card.word],        
+                    ["词性", card.pos],        
+                    ["阶段", card.stage],        
+                    ["叶量", card.leafTier],        
+                    ["浇水", waterLine],        
+                    ["施肥", fertLine],        
+                    ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],        
+                    ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],        
+                    ["词根", card.root || "—"],        
+                    ["语源", card.etym || "—"],        
+                    ["词缀", card.affix || "—"],        
+                    reviewRow,        
+                ];        
+                if (!fcOn()) {        
+                    /* legacy 仍要告诉用户「今天能不能浇」，那套调度提示原样保留。 */        
+                    rows.push(["复习状态", waterStateText(card)]);        
+                }        
+                rows.forEach(([k, v]) => {        
+                    const r = h("div", "wf-row");        
+                    r.appendChild(h("span", "wf-row-k", k));        
+                    r.appendChild(h("span", "wf-row-v", v));        
+                    infoEl.appendChild(r);        
+                });        
+                
+                /* 解析出来的原文：种下之后才看得到（示例词表没有 text） */        
+                const t = card.text || {};        
+                const textRows = [];        
+                if (t.ipa) {        
+                    textRows.push(["音标", t.ipa]);        
+                }        
+                if (t.sense && t.sense.length) {        
+                    textRows.push(["释义", t.sense.join("；")]);        
+                }        
+                if (t.memo) {        
+                    textRows.push(["记忆", t.memo]);        
+                }        
+                if (t.collocation && t.collocation.length) {        
+                    textRows.push(["搭配", t.collocation.slice(0, 4).join("；")]);        
+                }        
+                if (card.extra && card.extra.length) {        
+                    textRows.push(["未识别", card.extra.map((e) => e.title).join("、")]);        
+                }        
+                textRows.forEach(([k, v]) => {        
+                    const r = h("div", "wf-row wf-row--text");        
+                    r.appendChild(h("span", "wf-row-k", k));        
+                    r.appendChild(h("span", "wf-row-v", v));        
+                    infoEl.appendChild(r);        
+                });        
+                
+                const actions = h("div", "wf-actions");        
+                const back = h("button", "wf-btn", "返回林分");        
+                back.type = "button";        
+                back.addEventListener("click", () => {        
+                    mode = "stand";        
+                    detailCard = null;        
+                    review = null;        
+                    render();        
+                });        
+                actions.appendChild(back);        
+                
+                const own = cards().source === "garden";        
+                if (fcOn()) {        
+                    /* 两条浇水路：① 答题浇水（词林出题，答对立刻浇，每天 3 次）；        
+                       ② 次数浇水（消耗闪卡攒的次数，无上限）。施肥消耗闪卡攒的施肥次数。 */        
+                
+                    /* ---- 按钮一：答题浇水 ---- */        
+                    const canQuiz = own && !grow.mature && grow.quizLeft > 0 && !!flashcard;        
+                    const quizBtn = h("button", "wf-btn wf-btn--primary", grow.mature ? "已成材"        
+                        : ("答题浇水（今日还可 " + grow.quizLeft + " 次）"));        
+                    quizBtn.type = "button";        
+                    quizBtn.disabled = !canQuiz;        
+                    quizBtn.title = !own        
+                        ? "示例词表没有对应闪卡 —— 先种下自己的词"        
+                        : (grow.mature ? "这棵树已经成材，不用再浇"        
+                            : (grow.quizLeft <= 0 ? "今天答题浇水已浇满 3 次，明天再来"        
+                                : "用词林出的认识/回忆题复习，答对立刻给这棵树浇水；每天最多浇对 3 次，答错不占名额"));        
+                    quizBtn.addEventListener("click", () => startReview(card, "water"));        
+                    actions.appendChild(quizBtn);        
+                
+                    /* ---- 按钮二：次数浇水 ----        
+                       次数来自每一次闪卡评分（含 again/hard），没有上限；攒了几次就能连浇几次。        
+                       没次数时这个按钮变成「去复习这张卡」的入口（钉卡，见 sync.reviewCard）。 */        
+                    const canWater = own && !grow.mature && grow.canWater > 0 && !!flashcard;        
+                    const noBank = own && !grow.mature && grow.bank <= 0        
+                        && !!flashcard && typeof flashcard.reviewCard === "function";        
+                    const waterLabel = grow.mature ? "已成材"        
+                        : (grow.bank > 0 ? "次数浇水（可浇 " + grow.canWater + " 次）" : "没水了 · 复习这张卡");        
+                    const water = h("button", "wf-btn", waterLabel);        
+                    water.type = "button";        
+                    water.disabled = !(canWater || noBank);        
+                    water.title = !own        
+                        ? "示例词表没有对应闪卡 —— 先种下自己的词"        
+                        : (grow.mature        
+                            ? "这棵树已经成材，不用再浇"        
+                            : (grow.bank > 0        
+                                ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡每次复习后获得，没有上限"        
+                                : "没有可浇水次数 —— 点这里打开思源闪卡复习，第一张就是这棵树对应的卡；"        
+                                  + "评一次就攒一次（同时也攒施肥次数），次数没有上限"));        
+                    /* 钉卡入口：打开原生复习并把这棵树对应的卡顶到第一位；失败时按原因给提示。 */        
+                    const reviewThisCard = () => {        
+                        if (!flashcard || typeof flashcard.reviewCard !== "function") {        
+                            showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");        
+                            return;        
+                        }        
+                        Promise.resolve(flashcard.reviewCard(card.id)).then((r) => {        
+                            if (r && r.ok) {        
+                                return;        
+                            }        
+                            /* 强化会话仍按卡片状态过滤：这张卡被暂停/埋藏/搁置时会开出空会话，        
+                               sync 预检后在这里给出可操作的提示，而不是让用户对着空页面发懵。 */        
+                            const tips = {        
+                                off: "还没接入闪卡",        
+                                nocard: "这张词卡还没做成闪卡 —— 稍等自动制卡后再试",        
+                                deck: "还没建好词林卡包",        
+                                noopen: "请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习",        
+                                /* 卡还在，只是被闪卡状态挡住 —— 告诉用户去哪里恢复。 */        
+                                inactive: "这张卡目前在闪卡里处于暂停 / 埋藏 / 搁置状态，复习取不到它。"        
+                                    + "请到闪卡管理里恢复这张卡（取消暂停 / 埋藏 / 搁置）后再点本按钮；"        
+                                    + "或点「复习全部闪卡」用其它卡攒浇水次数。",        
+                                /* 卡在闪卡里取不到（稍后编辑 / 冲突 / 未生成）—— 同样说清楚。 */        
+                                none: "这张卡当前无法进入复习（可能被标为稍后编辑、有冲突或还没生成好）。"        
+                                    + "请到闪卡管理里检查这张卡；或点「复习全部闪卡」用其它卡攒浇水次数。",        
+                            };        
+                            const tip = !r ? "打开闪卡复习失败"        
+                                : (tips[r.reason] || r.message || "打开闪卡复习失败");        
+                            showMessage(tip, 8000, "info");        
+                        }).catch((e) => showMessage("打开闪卡复习失败：" + e.message, 6000, "error"));        
+                    };        
+                    water.addEventListener("click", () => {        
+                        if (!canWater && noBank) {        
+                            reviewThisCard();        
+                            return;        
+                        }        
+                        /* sync 默认会先重绘（onProjection）再播动画（flashFx），顺序已保证。 */        
+                        const r = flashcard && flashcard.useWater(card.id);        
+                        if (!r || !r.counted) {        
+                            const tip = r && r.reason === "mature" ? "这棵树已经成材"        
+                                : "没有可浇水次数，先去闪卡复习攒次数";        
+                            showMessage(tip, 5000, "info");        
+                            return;        
+                        }        
+                        if (r.leveled) {        
+                            showMessage("这棵树长成了「" + growth.stageName(r.card && r.card.grow) + "」！", 4000, "info");        
+                        }        
+                    });        
+                    actions.appendChild(water);        
+                
+                    /* 复习整个词林卡包：按到期队列走，不钉卡（想只复习某棵树就用上面的按钮）。 */        
+                    const go = h("button", "wf-btn", "复习全部闪卡");        
+                    go.type = "button";        
+                    go.disabled = !own;        
+                    go.title = own        
+                        ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数和一次施肥次数，"        
+                          + "都没有上限，想浇几次 / 施几次由你决定。简单/良好让树更省水，困难/重试让它更渴"        
+                        : "示例词表没有对应闪卡 —— 先种下自己的词";        
+                    go.addEventListener("click", () => {        
+                        if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {        
+                            return;        
+                        }        
+                        const bar = (typeof document !== "undefined" && document.getElementById)        
+                            ? document.getElementById("barRiffCard") : null;        
+                        if (bar && typeof bar.click === "function") {        
+                            bar.click();        
+                        } else {        
+                            showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");        
+                        }        
+                    });        
+                    actions.appendChild(go);        
+                
+                    /* 施肥 = 消耗闪卡评分攒的施肥次数；浇水进度未满则先提示浇水，次数用完提示去闪卡攒。 */        
+                    const canFert = own && !grow.mature && grow.unlocked && grow.fertBank > 0 && !!flashcard;        
+                    const fert = h("button", "wf-btn", grow.mature ? "已施肥满"        
+                        : ("施肥（可施 " + grow.fertBank + " 次）"));        
+                    fert.type = "button";        
+                    fert.disabled = !canFert;        
+                    fert.title = !own        
+                        ? "示例词表不能施肥 —— 先种下自己的词"        
+                        : (grow.mature        
+                            ? "这棵树已经成材"        
+                            : (!grow.unlocked        
+                                ? "先把这棵树浇满 " + grow.waterNeed + " 次水，才解锁施肥"        
+                                : (grow.fertBank > 0        
+                                    ? "消耗一次施肥次数给这棵树施肥；次数在思源闪卡每次复习后获得，没有上限"        
+                                    : "没有施肥次数了 —— 去闪卡复习攒次数，评一次就攒一次")));        
+                    fert.addEventListener("click", () => {        
+                        if (!grow.unlocked) {        
+                            showMessage("先把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");        
+                            return;        
+                        }        
+                        const r = flashcard && flashcard.useFert(card.id);        
+                        if (!r || !r.counted) {        
+                            const tip = r && r.reason === "empty" ? "没有施肥次数了，去闪卡复习攒次数"        
+                                : (r && r.reason === "need-water" ? "先把这棵树浇满水才能施肥" : "这棵树已经成材");        
+                            showMessage(tip, 5000, "info");        
+                            return;        
+                        }        
+                        if (r.leveled) {        
+                            showMessage("这棵树长成了「" + growth.stageName(r.card && r.card.grow) + "」！", 4000, "info");        
+                        }        
+                    });        
+                    actions.appendChild(fert);        
+                } else {        
+                    /* 浇水 = 复习（legacy）。示例词表不是用户的词，不让浇。 */        
+                    const st = srs.dueState(card, today());        
+                    const water = h("button", "wf-btn wf-btn--primary", st === "new" || st === "due" ? "浇水" : "再练一次");        
+                    water.type = "button";        
+                    water.disabled = !own;        
+                    water.title = own ? "浇水就是复习：先答题，答对才让树变化" : "示例词表不能浇水 —— 先种下自己的词";        
+                    water.addEventListener("click", () => startReview(card, "water"));        
+                    actions.appendChild(water);        
+                
+                    /* 施肥 = 填空复习（单词挖空，把空填好）。与浇水共用防刷规则，题型不同。 */        
+                    const fert = h("button", "wf-btn", st === "new" || st === "due" ? "施肥" : "再填一次");        
+                    fert.type = "button";        
+                    fert.disabled = !own;        
+                    fert.title = own ? "施肥就是拼写复习：把单词里挖掉的一段填上" : "示例词表不能施肥 —— 先种下自己的词";        
+                    fert.addEventListener("click", () => startReview(card, "fert"));        
+                    actions.appendChild(fert);        
+                }        
+                
+                if (DOC_ID_RE.test(card.id)) {        
+                    const open = h("button", "wf-btn", "打开词卡文档");        
+                    open.type = "button";        
+                    open.addEventListener("click", () => {        
+                        openTab({app, doc: {id: card.id}});        
+                    });        
+                    actions.appendChild(open);        
+                }        
+                infoEl.appendChild(actions);        
+            };        
+                
+            /* ---------- 浇水复习 ---------- */        
+                
+            /**        
+             * 出题。**提交答案之前不碰 store** —— 题只是摆在面板上。        
+             * 出不了题（没有释义栏 / 园里没有别的词当干扰项）就明说，不编题。        
+             */        
+            const startReview = (card, kind) => {        
+                kind = kind === "fert" ? "fert" : "water";        
+                const quiz = kind === "fert"        
+                    ? srs.buildFillQuiz(card, store.data.cards || {}, today())        
+                    : srs.buildQuiz(card, store.data.cards || {}, today());        
+                if (!quiz.ok) {        
+                    showMessage(quiz.reason === "noSense"        
+                        ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"        
+                        : quiz.reason === "noDistractor"        
+                            ? "园里没有别的词可以当干扰项，先多种几棵再来"        
+                            : "这个词挖不出唯一的空 —— 换个词试试", 5000, "error");        
+                    return;        
+                }        
+                review = {cardId: card.id, kind, quiz, revealed: false, picked: null, result: null, input: ""};        
+                mode = "review";        
+                render();        
+            };        
+                
+            /** 提交答案：闪卡模式下答题走 quizWater（答对立刻浇水，每天 3 次）；legacy 才用 srs.applyReview()。 */        
+            const submitReview = async (rating) => {        
+                if (!review || review.result) {        
+                    return;        
+                }        
+                const card = cardById(review.cardId);        
+                if (!card) {        
+                    review = null;        
+                    mode = "stand";        
+                    render();        
+                    return;        
+                }        
+                const right = rating >= srs.RATE.HAZY;        
+                if (fcOn() && flashcard) {        
+                    /* 答题浇水：答对立刻 water +1（每天最多 3 次），答错不浇不占名额。 */        
+                    const r = flashcard.quizWater(card.id, right, {quiet: true}) || {};        
+                    review.result = {        
+                        effective: !!r.counted,        
+                        counted: !!r.counted,        
+                        card: r.card,        
+                        reason: r.reason || (right ? "ok" : "wrong"),        
+                        effects: {        
+                            rating,        
+                            grow: true,        
+                            leveled: !!r.leveled,        
+                            waterNeed: growth.progressOf(r.card && r.card.grow).waterNeed,        
+                            fertNeed: growth.progressOf(r.card && r.card.grow).fertNeed,        
+                        },        
+                    };        
+                    review.picked = rating;        
+                    render();        
+                    if (mode === "review" && right) {        
+                        playFx("water", null, {grow: true});        
+                    }        
+                    return;        
+                }        
+                /* legacy：保留原来的自出题复习，srs 那一套照旧。 */        
+                const out = srs.applyReview(card, rating, today());        
+                if (out.effective) {        
+                    store.data.cards[card.id] = out.card;        
+                    store.data.ledger = store.data.ledger || {water: 0, fert: 0, fruits: []};        
+                    const key = review.kind === "fert" ? "fert" : "water";        
+                    store.data.ledger[key] = (store.data.ledger[key] | 0) + 1;        
+                    try {        
+                        await store.save();        
+                    } catch (e) {        
+                        showMessage("保存失败：" + e.message, 6000, "error");        
+                    }        
+                }        
+                review.result = out;        
+                review.picked = rating;        
+                render();        
+                if (mode === "review") {        
+                    playFx(review && review.kind, out);        
+                }        
+            };        
+                
+            const renderReview = () => {        
+                const card = cardById(review.cardId);        
+                if (!card) {        
+                    review = null;        
+                    mode = "stand";        
+                    renderStand();        
+                    return;        
+                }        
+                /* 树上不显示词形；回忆题翻面前也不显示 —— 面板上的词形一律不画 */        
+                drawTree(card);        
+                
+                const q = review.quiz;        
+                infoEl.replaceChildren();        
+                infoEl.hidden = false;        
+                
+                const isFert = review.kind === "fert";        
+                const box = h("div", "wf-quiz");        
+                box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));        
+                box.appendChild(h("div", "wf-quiz-note", fcOn()        
+                    ? "答对立刻给这棵树浇水，每天最多浇对 3 次；答错不浇、也不占名额。"        
+                    : "答对才让树变化。"));        
+                
+                if (review.result) {        
+                    const out = review.result;        
+                    const eff = out.effects;        
+                    box.appendChild(h("div", "wf-quiz-prompt", isFert ? q.prompt : (q.type === "认识" ? q.word : q.prompt)));        
+                    if (isFert) {        
+                        box.appendChild(h("div", "wf-quiz-answer", "填：" + q.answer + " → " + q.word));        
+                    } else if (q.type === "认识") {        
+                        box.appendChild(h("div", "wf-quiz-answer", "释义：" + q.answer));        
+                    } else {        
+                        box.appendChild(h("div", "wf-quiz-answer", "词形：" + q.word + (q.ipa ? "  " + q.ipa : "")));        
+                    }        
+                    const right = review.picked >= srs.RATE.HAZY;        
+                    box.appendChild(h("div", "wf-quiz-result" + (right ? " wf-quiz-result--ok" : " wf-quiz-result--bad"),        
+                        resultText(out, isFert)));        
+                    const actions = h("div", "wf-actions");        
+                    const again = h("button", "wf-btn wf-btn--primary", "看看这棵树");        
+                    again.type = "button";        
+                    again.addEventListener("click", () => {        
+                        const id = review.cardId;        
+                        review = null;        
+                        mode = "detail";        
+                        detailCard = cardById(id);        
+                        render();        
+                    });        
+                    actions.appendChild(again);        
+                    const toStand = h("button", "wf-btn", "返回林分");        
+                    toStand.type = "button";        
+                    toStand.addEventListener("click", () => {        
+                        review = null;        
+                        mode = "stand";        
+                        detailCard = null;        
+                        render();        
+                    });        
+                    actions.appendChild(toStand);        
+                    box.appendChild(actions);        
+                    infoEl.appendChild(box);        
+                    return;        
+                }        
+                
+                if (isFert) {        
+                    /* 填空：词形挖掉一段，填回去。提示给词性与释义，音标作为辅助。 */        
+                    box.appendChild(h("div", "wf-quiz-word wf-quiz-mask", q.prompt));        
+                    if (q.pos) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));        
+                    }        
+                    if (q.hint) {        
+                        const hint = q.hint.length > 90 ? q.hint.slice(0, 89) + "…" : q.hint;        
+                        box.appendChild(h("div", "wf-quiz-sub", hint));        
+                    }        
+                    if (q.ipa) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.ipa));        
+                    }        
+                    const input = h("input", "wf-fill-input");        
+                    input.type = "text";        
+                    input.placeholder = "填入挖掉的 " + q.blanks + " 个字母";        
+                    input.autocomplete = "off";        
+                    input.spellcheck = false;        
+                    input.value = review.input || "";        
+                    input.addEventListener("input", () => {        
+                        review.input = input.value;        
+                    });        
+                    const go = () => {        
+                        const inputEl = box.querySelector(".wf-fill-input");        
+                        const val = inputEl ? inputEl.value : (review.input || "");        
+                        const right = srs.checkFill(q, val);        
+                        submitReview(right ? srs.RATE.GOOD : srs.RATE.LOST);        
+                    };        
+                    input.addEventListener("keydown", (e) => {        
+                        if (e.key === "Enter") {        
+                            go();        
+                        }        
+                    });        
+                    box.appendChild(input);        
+                    const bar = h("div", "wf-actions");        
+                    const ok = h("button", "wf-btn wf-btn--primary", "提交");        
+                    ok.type = "button";        
+                    ok.addEventListener("click", go);        
+                    bar.appendChild(ok);        
+                    box.appendChild(bar);        
+                } else if (q.type === "认识") {        
+                    box.appendChild(h("div", "wf-quiz-word", q.word));        
+                    if (q.pos) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));        
+                    }        
+                    const list = h("div", "wf-quiz-options");        
+                    q.options.forEach((opt) => {        
+                        const b = h("button", "wf-quiz-opt", opt.text);        
+                        b.type = "button";        
+                        b.addEventListener("click", () => submitReview(opt.correct ? srs.RATE.GOOD : srs.RATE.LOST));        
+                        list.appendChild(b);        
+                    });        
+                    box.appendChild(list);        
+                } else {        
+                    box.appendChild(h("div", "wf-quiz-prompt", q.prompt));        
+                    if (q.pos) {        
+                        box.appendChild(h("div", "wf-quiz-sub", q.pos));        
+                    }        
+                    if (!review.revealed) {        
+                        const flip = h("button", "wf-btn wf-btn--primary", "翻面");        
+                        flip.type = "button";        
+                        flip.addEventListener("click", () => {        
+                            review.revealed = true;        
+                            render();        
+                        });        
+                        const bar = h("div", "wf-actions");        
+                        bar.appendChild(flip);        
+                        box.appendChild(bar);        
+                    } else {        
+                        box.appendChild(h("div", "wf-quiz-word", q.word));        
+                        if (q.ipa) {        
+                            box.appendChild(h("div", "wf-quiz-sub", q.ipa));        
+                        }        
+                        const bar = h("div", "wf-actions");        
+                        [[srs.RATE.GOOD, "记得"], [srs.RATE.HAZY, "模糊"], [srs.RATE.LOST, "忘了"]].forEach(([rate, label]) => {        
+                            const b = h("button", "wf-btn", label);        
+                            b.type = "button";        
+                            b.addEventListener("click", () => submitReview(rate));        
+                            bar.appendChild(b);        
+                        });        
+                        box.appendChild(bar);        
+                    }        
+                }        
+                
+                const quit = h("div", "wf-actions");        
+                const cancel = h("button", "wf-btn", isFert ? "不填了" : "不浇了");        
+                cancel.type = "button";        
+                cancel.addEventListener("click", () => {        
+                    const id = review.cardId;        
+                    review = null;        
+                    mode = "detail";        
+                    detailCard = cardById(id);        
+                    render();        
+                });        
+                quit.appendChild(cancel);        
+                box.appendChild(quit);        
+                
+                infoEl.appendChild(box);        
+            };        
+                
+            /** 结算结果的人话。闪卡模式讲双轨进度，legacy 讲阶段 / 叶量。 */        
+            const resultText = (out, isFert) => {        
+                if (fcOn()) {        
+                    const e = out.effects || {};        
+                    if (e.leveled) {        
+                        return "浇水与施肥都攒够了 —— 这棵树长成了「" + (out.card ? out.card.stage : "下一阶段") + "」！";        
+                    }        
+                    if (!out.counted) {        
+                        return out.reason === "today"        
+                            ? "今天的答题浇水已经浇满 3 次了，明天再来 —— 还可以用闪卡攒的次数继续浇。"        
+                            : "这次没答对，不浇水、也不占今天的 3 次名额 —— 再想想。";        
+                    }        
+                    return "答对了 —— 浇水 +1，攒够水就能解锁施肥。";        
+                }        
+                if (!out.effective) {        
+                    return out.reason === "today"        
+                        ? (isFert ? "今天已经施过肥了" : "今天已经浇过这棵树了")        
+                            + " —— 再练不会让它长高（同日重复复习不改变调度）。"        
+                        : "还没到复习的时候 —— 提前复习不会缩短间隔，树不变。";        
+                }        
+                const e = out.effects;        
+                if (e.rating < srs.RATE.HAZY) {        
+                    return "没记住 —— 掉了几片叶（" + e.leafFrom + " → " + e.leafTo + "），明天再来。";        
+                }        
+                if (e.direction === "up") {        
+                    return "答对了 —— 这棵树长了一点（" + e.stageFrom + " → " + e.stageTo        
+                        + "，叶量 " + e.leafFrom + " → " + e.leafTo + "）。";        
+                }        
+                return "答对了 —— 记下了，间隔拉长后下次再浇（阶段 " + e.stageFrom + "，叶量 " + e.leafFrom + "）。";        
+            };        
+                
+            /* ---------- 总渲染 ---------- */        
+                
+            const render = () => {        
+                if (!root) {        
+                    return;        
+                }        
+                renderStatus();        
+                const isPreview = mode === "preview" && pending;        
+                const quietFoot = mode === "detail" || mode === "review";        
+                previewEl.hidden = !isPreview;        
+                stage.hidden = !!isPreview;        
+                footEl.hidden = !!isPreview;        
+                /* 详情/复习时隐藏页脚，但用 visibility 而非 display:none 保留布局高度 ——        
+                   stageHeight() 依赖 footEl.offsetHeight 求画布高度，页脚高度一缩水，返回林分后        
+                   分页求解就会变，页码跟着错。 */        
+                if (quietFoot && !isPreview) {        
+                    footEl.classList.add("wf-foot--quiet");        
+                } else {        
+                    footEl.classList.remove("wf-foot--quiet");        
+                }        
+                if (isPreview) {        
+                    infoEl.hidden = true;        
+                    renderPreview();        
+                    return;        
+                }        
+                if (mode === "review" && review) {        
+                    renderReview();        
+                    return;        
+                }        
+                if (mode === "detail" && detailCard) {        
+                    renderDetail();        
+                } else {        
+                    mode = "stand";        
+                    renderStand();        
+                }        
+            };        
+                
+            /* ---------- 扫描预览 → 确认种下 ---------- */        
+                
+            /**        
+             * 扫一遍园目录，把解析结果停在 pending 里给用户看。        
+             * 这一步**不写 store** —— 预览页上点「确认种下」才写。        
+             */        
+            const scan = async () => {        
+                const g = store.data.garden;        
+                if (!g) {        
+                    showMessage("先选择园目录", 3000, "error");        
+                    return;        
+                }        
+                if (scanning) {        
+                    return;        
+                }        
+                scanning = true;        
+                renderStatus();        
+                try {        
+                    const result = await scanGarden(g.notebook, g.path);        
+                    pending = {        
+                        garden: g,        
+                        result,        
+                        merged: mergeCards(store.data.cards, result.cards, {keepRemoved: true}),        
+                        at: Date.now(),        
+                    };        
+                    newHint = null;        
+                    mode = "preview";        
+                    detailCard = null;        
+                    review = null;        
+                } catch (e) {        
+                    console.error("[word-forest] 扫描失败：", e);        
+                    showMessage("扫描失败：" + e.message, 6000, "error");        
+                } finally {        
+                    scanning = false;        
+                }        
+                render();        
+            };        
+                
+            /** 用户点头：把预览里的结果写进插件状态并落盘。 */        
+            const confirmPlant = async () => {        
+                if (!pending) {        
+                    return;        
+                }        
+                const {garden, result, merged} = pending;        
+                const n = Object.keys(merged.cards).length;        
+                store.data.cards = merged.cards;        
+                store.data.garden = Object.assign({}, garden, {        
+                    plantedAt: new Date().toISOString(),        
+                    plantedCount: n,        
+                    lastStats: result.stats,        
+                });        
+                try {        
+                    await store.save();        
+                } catch (e) {        
+                    showMessage("保存失败：" + e.message, 6000, "error");        
+                    return;        
+                }        
+                pending = null;        
+                newHint = null;        
+                review = null;        
+                mode = "stand";        
+                page = 1;        
+                detailCard = null;        
+                render();        
+                showMessage("新种下 " + merged.added.length + " 棵（园内共 " + n + " 棵"        
+                    + " · 形态有变 " + merged.updated.length + " · 园里已删（树保留）" + merged.removed.length + "）", 5000, "info");        
+                
+                /* 接入闪卡是必选项：种下后立刻把新词卡做成思源闪卡，不等用户点按钮。 */        
+                if (flashcard && merged.added.length) {        
+                    flashcard.ensureBound().catch((e) => {        
+                        showMessage("自动制卡失败：" + e.message + "（可点「同步闪卡」重试）", 6000, "error");        
+                    });        
+                }        
+            };        
+                
+            const cancelPreview = () => {        
+                pending = null;        
+                newHint = null;        
+                review = null;        
+                mode = "stand";        
+                render();        
+            };        
+                
+            /**        
+             * 监听到新增 / 修改 / 删除：后台重扫一遍，真有形态变化才停在 pending 里提示。        
+             * 删除绝不移除树 —— mergeCards 用 keepRemoved，删掉的卡连同记忆状态原样保留。        
+             * 这里也不自动写 store —— 和手动扫描同一条规则：提示 → 预览 → 点「确认种下」才落盘。        
+             */        
+            const onGardenChange = async (events) => {        
+                if (!root || autoScanning || !events || !events.length) {        
+                    return;        
+                }        
+                const g = store.data.garden;        
+                /* 已有待确认结果（可能是用户自己扫出来的）就不覆盖；正在看预览更不打扰。 */        
+                if (!g || pending || mode === "preview") {        
+                    return;        
+                }        
+                autoScanning = true;        
+                try {        
+                    const result = await scanGarden(g.notebook, g.path);        
+                    const merged = mergeCards(store.data.cards, result.cards, {keepRemoved: true});        
+                    const ids = new Set();        
+                    events.forEach((e) => {        
+                        if (!e) {        
+                            return;        
+                        }        
+                        (e.ids || (e.id ? [e.id] : [])).forEach((id) => ids.add(String(id)));        
+                    });        
+                    const hasCreate = events.some((e) => e && e.kind === "create");        
+                    const hasDelete = events.some((e) => e && e.kind === "delete");        
+                    /* 首次扫描时 merged.added 是整片园 —— 提示里只报这次事件新建的那几张。 */        
+                    const added = ids.size ? merged.added.filter((id) => ids.has(id)) : merged.added;        
+                    const changed = added.concat(merged.updated);        
+                    if (!changed.length) {        
+                        if (hasDelete) {        
+                            showMessage("词林：词卡已删除，对应的树保留不变", 4000, "info");        
+                        }        
+                        return;     // 分组 / 空文档，或只是没改到形态        
+                    }        
+                    const onlyNew = hasCreate && !merged.updated.length && changed.length === added.length;        
+                    pending = {garden: g, result, merged, at: Date.now()};        
+                    newHint = {        
+                        count: changed.length,        
+                        words: changed.map((id) => merged.cards[id] && merged.cards[id].word).filter(Boolean),        
+                        label: onlyNew ? "新单词" : "词卡变化",        
+                        unit: onlyNew ? "棵" : "处",        
+                    };        
+                    renderStatus();        
+                    showMessage("词林：发现 " + changed.length + (onlyNew ? " 棵新树" : " 处词卡变化")        
+                        + "，点侧栏提示查看并种下", 6000, "info");        
+                } catch (e) {        
+                    console.error("[word-forest] 词卡变化后台重扫失败：", e);        
+                } finally {        
+                    autoScanning = false;        
+                }        
+            };        
+                
+            const renderPreview = () => {        
+                const {garden, result, merged} = pending;        
+                const stats = result.stats || {};        
+                /* 预览与按钮都只算「待种下」的新卡，已种下的树不重复计入。        
+                   诊断组（引用 / 漂移 / 缺栏）仍展示整园解析情况，那是解析器体检，不是种树清单。 */        
+                const toPlant = merged.added.length;        
+                const freshStats = pendingStats(result.cards, merged.added);        
+                previewEl.replaceChildren();        
+                previewEl.appendChild(h("div", "wf-preview-title", "扫描结果预览 · " + garden.name));        
+                previewEl.appendChild(h("div", "wf-preview-note", "确认之前不会写入任何数据。"));        
+                
+                const gridOf = (rows) => {        
+                    const grid = h("div", "wf-preview-grid");        
+                    rows.forEach(([k, v]) => {        
+                        const cell = h("div", "wf-preview-cell");        
+                        cell.appendChild(h("span", "wf-preview-k", k));        
+                        cell.appendChild(h("span", "wf-preview-v", String(v)));        
+                        grid.appendChild(cell);        
+                    });        
+                    return grid;        
+                };        
+                
+                const groups = previewGroups(stats);        
+                /* 第一组换成「待种下」口径：只数这次要点确认才新增的卡。        
+                   后面的诊断组（跳过 / 引用 / 漂移 / 缺栏）仍用全园 stats —— 那是解析器体检表。 */        
+                groups[0] = {        
+                    key: "cards",        
+                    title: "待种下的新词卡",        
+                    rows: [        
+                        ["文档", freshStats.docs],        
+                        ["词卡", freshStats.cards],        
+                        ["单词", freshStats.words],        
+                        ["短语", freshStats.phrases],        
+                        ["专有名词", freshStats.properNouns],        
+                    ],        
+                    note: "只统计这次要点确认才新增的卡；已种下的 " + Object.keys(store.data.cards || {}).length + " 棵树不计入。",        
+                };        
+                groups.forEach((g) => {        
+                    const box = h("div", "wf-preview-group");        
+                    box.appendChild(h("div", "wf-preview-gtitle", g.title));        
+                    box.appendChild(gridOf(g.rows));        
+                    if (g.note) {        
+                        box.appendChild(h("div", "wf-preview-note", g.note));        
+                    }        
+                    previewEl.appendChild(box);        
+                });        
+                
+                /* 与已种下的卡合并的预演 —— 重扫不该丢复习进度 */        
+                const have = Object.keys(store.data.cards || {}).length;        
+                if (have) {        
+                    const box = h("div", "wf-preview-group");        
+                    box.appendChild(h("div", "wf-preview-gtitle", "与已种下的 " + have + " 棵合并"));        
+                    box.appendChild(gridOf([        
+                        ["新增", merged.added.length],        
+                        ["形态有变", merged.updated.length],        
+                        ["原样保留", merged.kept.length],        
+                        ["园里已删（树保留）", merged.removed.length],        
+                    ]));        
+                    box.appendChild(h("div", "wf-preview-note",        
+                        "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；文档删掉后这棵树也留着。"));        
+                    previewEl.appendChild(box);        
+                }        
+                
+                /* 抽样只看这次要新种的卡 —— 已种下的树不该混进来。 */        
+                const newCards = {};        
+                merged.added.forEach((id) => {        
+                    if (result.cards[id]) {        
+                        newCards[id] = result.cards[id];        
+                    }        
+                });        
+                const sample = sampleOf(newCards, 6);        
+                if (sample.length) {        
+                    const box = h("div", "wf-preview-group");        
+                    box.appendChild(h("div", "wf-preview-gtitle", "新词抽样：看看认得对不对"));        
+                    sample.forEach((s) => {        
+                        const row = h("div", "wf-preview-sample");        
+                        row.appendChild(h("span", "wf-preview-word", s.word));        
+                        row.appendChild(h("span", "wf-preview-pos", s.pos));        
+                        row.appendChild(h("span", "wf-preview-sense", [s.ipa, s.sense].filter(Boolean).join("  ")));        
+                        box.appendChild(row);        
+                    });        
+                    previewEl.appendChild(box);        
+                }        
+                
+                const actions = h("div", "wf-actions");        
+                /* 主数字只报未播种的新卡。没有新卡但形态有变时仍要能确认（否则监听到的修改落不了盘），        
+                   这时文案写明「只更新、不新种」，按钮文案仍以「确认种下 0 棵」开头保持可预期。 */        
+                const changes = merged.updated.length + merged.removed.length;        
+                let okLabel;        
+                if (toPlant > 0) {        
+                    okLabel = "确认种下 " + toPlant + " 棵";        
+                } else if (changes > 0) {        
+                    okLabel = "确认种下 0 棵（只更新 " + changes + " 处）";        
+                } else {        
+                    okLabel = "没有新词可种";        
+                }        
+                const ok = h("button", "wf-btn wf-btn--primary", okLabel);        
+                ok.type = "button";        
+                ok.disabled = toPlant <= 0 && changes <= 0;        
+                ok.addEventListener("click", confirmPlant);        
+                const cancel = h("button", "wf-btn", "取消");        
+                cancel.type = "button";        
+                cancel.addEventListener("click", cancelPreview);        
+                actions.appendChild(ok);        
+                actions.appendChild(cancel);        
+                previewEl.appendChild(actions);        
+            };        
+                
+            /* ---------- 选园目录 ---------- */        
+                
+            const openPicker = async () => {        
+                let notebooks = [];        
+                try {        
+                    const d = await api.lsNotebooks();        
+                    notebooks = ((d && d.notebooks) || []).filter((n) => !n.closed);        
+                } catch (e) {        
+                    showMessage("读取笔记本失败：" + e.message, 6000, "error");        
+                    return;        
+                }        
+                if (!notebooks.length) {        
+                    showMessage("没有可用的笔记本", 4000, "error");        
+                    return;        
+                }        
+                
+                const dialog = new Dialog({        
+                    title: "选择园目录（词卡所在的目录）",        
+                    content: '<div class="wf-picker" data-role="picker"></div>',        
+                    width: "560px",        
+                    height: "480px",        
+                });        
+                const box = dialog.element.querySelector('[data-role="picker"]');        
+                const side = h("div", "wf-picker-side");        
+                const main = h("div", "wf-picker-main");        
+                box.appendChild(side);        
+                box.appendChild(main);        
+                
+                let notebook = notebooks[0];        
+                let path = "/";        
+                let trail = [];        
+                
+                const choose = async () => {        
+                    const name = trail.length ? trail[trail.length - 1].name : notebook.name;        
+                    store.data.garden = {        
+                        notebook: notebook.id,        
+                        notebookName: notebook.name,        
+                        path,        
+                        name,        
+                    };        
+                    try {        
+                        await store.save();        
+                    } catch (e) {        
+                        showMessage("保存失败：" + e.message, 6000, "error");        
+                        return;        
+                    }        
+                    dialog.destroy();        
+                    pending = null;        
+                    newHint = null;        
+                    page = 1;        
+                    mode = "stand";        
+                    render();        
+                    showMessage("已选园目录：" + name + " —— 点「扫描预览」看解析结果，确认后种下", 4000, "info");        
+                };        
+                
+                const drawMain = async () => {        
+                    main.replaceChildren();        
+                    main.appendChild(h("div", "wf-picker-path",        
+                        notebook.name + (trail.length ? " / " + trail.map((t) => t.name).join(" / ") : "")));        
+                    const bar = h("div", "wf-actions");        
+                    const here = h("button", "wf-btn wf-btn--primary", "就选这里");        
+                    here.type = "button";        
+                    here.addEventListener("click", choose);        
+                    bar.appendChild(here);        
+                    if (trail.length) {        
+                        const up = h("button", "wf-btn", "上一级");        
+                        up.type = "button";        
+                        up.addEventListener("click", () => {        
+                            trail.pop();        
+                            path = trail.length ? trail[trail.length - 1].path : "/";        
+                            drawMain();        
+                        });        
+                        bar.appendChild(up);        
+                    }        
+                    main.appendChild(bar);        
+                
+                    const list = h("div", "wf-picker-list");        
+                    main.appendChild(list);        
+                    let docs = [];        
+                    try {        
+                        docs = await listDocs(notebook.id, path);        
+                    } catch (e) {        
+                        list.appendChild(h("div", "wf-empty", "读取文档失败：" + e.message));        
+                        return;        
+                    }        
+                    const here2 = docs.filter((d) => d.depth === (trail.length ? trail.length : 0));        
+                    if (!here2.length) {        
+                        list.appendChild(h("div", "wf-empty", "这里没有文档"));        
+                        return;        
+                    }        
+                    here2.forEach((d) => {        
+                        const row = h("button", "wf-picker-row");        
+                        row.type = "button";        
+                        row.appendChild(h("span", "wf-picker-name", d.name));        
+                        row.addEventListener("click", () => {        
+                            trail.push({name: d.name, path: d.path});        
+                            path = d.path;        
+                            drawMain();        
+                        });        
+                        list.appendChild(row);        
+                    });        
+                };        
+                
+                const drawSide = () => {        
+                    side.replaceChildren();        
+                    side.appendChild(h("div", "wf-picker-title", "笔记本"));        
+                    notebooks.forEach((n) => {        
+                        const row = h("button", "wf-picker-row" + (n.id === notebook.id ? " wf-on" : ""));        
+                        row.type = "button";        
+                        row.appendChild(h("span", "wf-picker-name", n.name));        
+                        row.addEventListener("click", () => {        
+                            notebook = n;        
+                            path = "/";        
+                            trail = [];        
+                            drawSide();        
+                            drawMain();        
+                        });        
+                        side.appendChild(row);        
+                    });        
+                };        
+                
+                drawSide();        
+                await drawMain();        
+            };        
+                
+            /* ---------- 挂载 / 卸载 ---------- */        
+                
+            const mount = (element) => {        
+                root = h("div", "wf-panel");        
+                
+                const head = h("div", "wf-head");        
+                head.appendChild(h("div", "wf-title", "词林"));        
+                const actions = h("div", "wf-actions");        
+                const pick = h("button", "wf-btn", "选择园目录");        
+                pick.type = "button";        
+                pick.addEventListener("click", openPicker);        
+                actions.appendChild(pick);        
+                scanBtn = h("button", "wf-btn wf-btn--primary", "扫描预览");        
+                scanBtn.type = "button";        
+                scanBtn.addEventListener("click", scan);        
+                actions.appendChild(scanBtn);        
+                syncBtn = h("button", "wf-btn", "接入闪卡");        
+                syncBtn.type = "button";        
+                syncBtn.addEventListener("click", syncFlashcards);        
+                actions.appendChild(syncBtn);        
+                head.appendChild(actions);        
+                headEl = head;        
+                root.appendChild(head);        
+                
+                statusEl = h("div", "wf-status");        
+                root.appendChild(statusEl);        
+                
+                stage = h("div", "wf-stage");        
+                canvas = h("div", "wf-canvas");        
+                fxLayer = h("div", "wf-fx-layer");        
+                hotLayer = h("div", "wf-hot-layer");        
+                labelLayer = h("div", "wf-label-layer");        
+                tip = h("div", "wf-tip");        
+                tip.hidden = true;        
+                stage.appendChild(canvas);        
+                stage.appendChild(fxLayer);        
+                stage.appendChild(hotLayer);        
+                stage.appendChild(labelLayer);        
+                stage.appendChild(tip);        
+                root.appendChild(stage);        
+                
+                infoEl = h("div", "wf-info");        
+                infoEl.hidden = true;        
+                root.appendChild(infoEl);        
+                
+                previewEl = h("div", "wf-preview");        
+                previewEl.hidden = true;        
+                root.appendChild(previewEl);        
+                
+                footEl = h("div", "wf-foot");        
+                pagerEl = h("div", "wf-pager");        
+                metricsEl = h("div", "wf-metrics");        
+                footEl.appendChild(pagerEl);        
+                footEl.appendChild(metricsEl);        
+                root.appendChild(footEl);        
+                
+                element.replaceChildren(root);        
+                render();        
+                
+                /* 首帧：能读到高度就直接铺满；读不到就交给 ResizeObserver 在布局就绪那一刻补绘。        
+                   两条路都走 ensureStandFits 的去重，不会重复渲染。 */        
+                ensureStandFits();        
+                if (typeof ResizeObserver !== "undefined") {        
+                    ro = new ResizeObserver(() => ensureStandFits());        
+                    ro.observe(root);        
+                }        
+                return root;        
+            };        
+                
+            /**        
+             * 面板高度一就绪就按真实高度重绘林分。        
+             * mount 那一刻 root.clientHeight 常为 0（dock 还没量好），stageHeight() 退回 0，        
+             * 求解器只能画自然高度的几行。这里等到布局稳定再绘一次，用户看到的「第一帧」        
+             * 就是铺满整块面板的版本，而不是先薄薄几行再跳变。        
+             */        
+            const ensureStandFits = () => {        
+                if (!root || mode !== "stand") {        
+                    return;        
+                }        
+                const h = Math.round(root.clientHeight || 0);        
+                const w = Math.max(320, Math.round(stage.clientWidth || 560));        
+                const changed = h !== lastFittedH || !gardenSize || w !== gardenSize.width;        
+                if (!h || !changed) {        
+                    return;        
+                }        
+                lastFittedH = h;        
+                /* 面板真的变了尺寸（首次就绪 / 用户拖 dock）：丢弃旧园区尺寸，下一次绘制重测。        
+                   翻页与详情往返不会走到这里（h 没变），园区缓存保持不动。 */        
+                gardenSize = null;        
+                clearTimeout(resizeTimer);        
+                render();        
+            };        
+                
+            const resize = () => {        
+                if (!root || mode !== "stand") {        
+                    return;        
+                }        
+                /* dock 报尺寸变化时给浏览器一帧完成布局；但首次拿到高度要立刻铺满 */        
+                clearTimeout(resizeTimer);        
+                resizeTimer = setTimeout(ensureStandFits, 20);        
+            };        
+                
+            const destroy = () => {        
+                clearTimeout(resizeTimer);        
+                if (ro) {        
+                    ro.disconnect();        
+                    ro = null;        
+                }        
+                lastFittedH = 0;        
+                gardenSize = null;        
+                pending = null;        
+                review = null;        
+                syncBusy = false;        
+                if (root && root.parentNode) {        
+                    root.parentNode.removeChild(root);        
+                }        
+                root = null;        
+            };        
+                
+            return {mount, render, resize, destroy, flashFx, onProjection, onGardenChange};        
+        };        
+                
         module.exports = {createPanel, DOC_ID_RE};
     };
 
@@ -5627,126 +5783,126 @@
 
     /* ==================== src/pin.js ==================== */
     __mods["pin.js"] = function (module, exports, require) {
-        /**
-         * 钉卡：把「这棵树对应的闪卡」顶到思源原生复习队列的第一位。
-         *
-         * 背景（用户 2026-12-16 定）：从单词树详情页去复习时，闪卡是随机抽到期卡的，
-         * 未必抽得到想学的那个词。思源留了两个口子：
-         *   · 插件 API `openTab({card: {type: "all", id: 卡包ID}})` 打开原生复习页签；
-         *   · 插件可重写 `Plugin.updateCards(cardsData)`，在渲染前改写这一轮队列
-         *     （app/src/card/openCard.ts、newCardTab.ts 每次渲染前都会调用）。
-         * 所以「第一张就是这棵树的卡」= 把目标卡放到 `cardsData.cards[0]`。
-         *
-         * 两种情况：
-         *   · 目标卡**已到期** → 只把它挪到队首，其余原样；评分照常写回闪卡（本来就是该复习的卡）。
-         *   · 目标卡**没到期** → 它不在到期队列里，只能注入队首；这次评分**不写回闪卡**
-         *     （由 sync.js 的自测拦截短路 `/api/riff/reviewRiffCard`），只影响词林自己。
-         *
-         * 纯函数：不碰网络 / DOM / 插件状态，Node 里能直接测。
-         */
-        
-        /** 注入卡在评分按钮上显示的「下次间隔」文案（自测不改动闪卡调度，没有真实间隔）。 */
-        const SELF_TEST_DUE = "自测";
-        
-        /** 钉卡有效期：点完按钮到页签渲染之间的窗口，过期作废（避免误钉到别的复习会话）。 */
-        const PIN_TTL_MS = 60000;
-        
-        /** 毫秒时间戳：接受 RFC3339 字符串 / 数字，无效返回 0。 */
-        const msOf = (v) => {
-            if (typeof v === "number") {
-                return Number.isFinite(v) && v > 0 ? v : 0;
-            }
-            const t = Date.parse(String(v || ""));
-            return Number.isFinite(t) ? t : 0;
-        };
-        
-        /**
-         * `/api/riff/getRiffCards` 返回的块 → 钉卡需要的卡片信息。
-         * 没有 `riffCardID` = 这块在这个卡包里没制卡，返回 null。
-         */
-        const deckCardOf = (block) => {
-            if (!block || typeof block !== "object" || !block.riffCardID) {
-                return null;
-            }
-            const rc = block.riffCard || {};
-            return {
-                blockID: block.id || "",
-                cardID: block.riffCardID,
-                state: Number(rc.state) || 0,
-                reps: Math.max(0, Number(rc.reps) || 0),
-                lapses: Math.max(0, Number(rc.lapses) || 0),
-                lastReview: msOf(rc.lastReview),
-                due: rc.due || "",
-            };
-        };
-        
-        /** 在一页卡包结果里找某个块的卡。 */
-        const findDeckCard = (blocks, blockID) => {
-            const list = Array.isArray(blocks) ? blocks : [];
-            for (let i = 0; i < list.length; i++) {
-                const info = deckCardOf(list[i]);
-                if (info && info.blockID === blockID) {
-                    return info;
-                }
-            }
-            return null;
-        };
-        
-        /**
-         * 注入用的卡片对象（思源前端 `ICard` 的形状）。
-         *
-         * `state` 一律填 0（新卡）：原生界面在 `state !== 0` 时会多一个「重置」菜单项，
-         * 那会真的调用 `/api/riff/resetRiffCards` 改动闪卡 —— 自测卡不该有这个入口。
-         * `nextDues` 必须给全 0..4：原生界面显示评分按钮时直接读 `nextDues[btnIndex - 1]`。
-         */
-        const buildPinCard = (deckID, info) => {
-            const nextDues = {};
-            for (let i = 0; i <= 4; i++) {
-                nextDues[i] = SELF_TEST_DUE;
-            }
-            return {
-                deckID,
-                cardID: info.cardID,
-                blockID: info.blockID,
-                nextDues,
-                lapses: info.lapses,
-                lastReview: info.lastReview,
-                reps: info.reps,
-                state: 0,
-            };
-        };
-        
-        /**
-         * 把钉卡应用到这一轮队列上。**原地改** `cardsData` 并把它原样返回。
-         *
-         * @returns {{cardsData: object, mode: "none"|"reorder"|"inject", selfTest: boolean}}
-         *   mode=reorder 表示目标卡本来就在到期队列里（已到期）；mode=inject 表示没到期、注入了队首，
-         *   此时 selfTest=true，调用方必须拦下这次评分，不让它写回闪卡。
-         */
-        const applyPin = (cardsData, pin) => {
-            if (!cardsData || !Array.isArray(cardsData.cards) || !pin || !pin.cardID) {
-                return {cardsData, mode: "none", selfTest: false};
-            }
-            const cards = cardsData.cards;
-            const at = cards.findIndex((c) => c && (c.cardID === pin.cardID || (pin.blockID && c.blockID === pin.blockID)));
-            if (at === 0) {
-                return {cardsData, mode: "reorder", selfTest: false};
-            }
-            if (at > 0) {
-                const [card] = cards.splice(at, 1);
-                cards.unshift(card);
-                return {cardsData, mode: "reorder", selfTest: false};
-            }
-            if (!pin.card) {
-                return {cardsData, mode: "none", selfTest: false};
-            }
-            cards.unshift(pin.card);
-            /* 计数只影响这一轮界面上的「x / y」显示，不写回任何数据。 */
-            cardsData.unreviewedCount = (cardsData.unreviewedCount | 0) + 1;
-            cardsData.unreviewedNewCardCount = (cardsData.unreviewedNewCardCount | 0) + 1;
-            return {cardsData, mode: "inject", selfTest: true};
-        };
-        
+        /**        
+         * 钉卡：把「这棵树对应的闪卡」顶到思源原生复习队列的第一位。        
+         *        
+         * 背景（用户 2026-12-16 定）：从单词树详情页去复习时，闪卡是随机抽到期卡的，        
+         * 未必抽得到想学的那个词。思源留了两个口子：        
+         *   · 插件 API `openTab({card: {type: "all", id: 卡包ID}})` 打开原生复习页签；        
+         *   · 插件可重写 `Plugin.updateCards(cardsData)`，在渲染前改写这一轮队列        
+         *     （app/src/card/openCard.ts、newCardTab.ts 每次渲染前都会调用）。        
+         * 所以「第一张就是这棵树的卡」= 把目标卡放到 `cardsData.cards[0]`。        
+         *        
+         * 两种情况：        
+         *   · 目标卡**已到期** → 只把它挪到队首，其余原样；评分照常写回闪卡（本来就是该复习的卡）。        
+         *   · 目标卡**没到期** → 它不在到期队列里，只能注入队首；这次评分**不写回闪卡**        
+         *     （由 sync.js 的自测拦截短路 `/api/riff/reviewRiffCard`），只影响词林自己。        
+         *        
+         * 纯函数：不碰网络 / DOM / 插件状态，Node 里能直接测。        
+         */        
+                
+        /** 注入卡在评分按钮上显示的「下次间隔」文案（自测不改动闪卡调度，没有真实间隔）。 */        
+        const SELF_TEST_DUE = "自测";        
+                
+        /** 钉卡有效期：点完按钮到页签渲染之间的窗口，过期作废（避免误钉到别的复习会话）。 */        
+        const PIN_TTL_MS = 60000;        
+                
+        /** 毫秒时间戳：接受 RFC3339 字符串 / 数字，无效返回 0。 */        
+        const msOf = (v) => {        
+            if (typeof v === "number") {        
+                return Number.isFinite(v) && v > 0 ? v : 0;        
+            }        
+            const t = Date.parse(String(v || ""));        
+            return Number.isFinite(t) ? t : 0;        
+        };        
+                
+        /**        
+         * `/api/riff/getRiffCards` 返回的块 → 钉卡需要的卡片信息。        
+         * 没有 `riffCardID` = 这块在这个卡包里没制卡，返回 null。        
+         */        
+        const deckCardOf = (block) => {        
+            if (!block || typeof block !== "object" || !block.riffCardID) {        
+                return null;        
+            }        
+            const rc = block.riffCard || {};        
+            return {        
+                blockID: block.id || "",        
+                cardID: block.riffCardID,        
+                state: Number(rc.state) || 0,        
+                reps: Math.max(0, Number(rc.reps) || 0),        
+                lapses: Math.max(0, Number(rc.lapses) || 0),        
+                lastReview: msOf(rc.lastReview),        
+                due: rc.due || "",        
+            };        
+        };        
+                
+        /** 在一页卡包结果里找某个块的卡。 */        
+        const findDeckCard = (blocks, blockID) => {        
+            const list = Array.isArray(blocks) ? blocks : [];        
+            for (let i = 0; i < list.length; i++) {        
+                const info = deckCardOf(list[i]);        
+                if (info && info.blockID === blockID) {        
+                    return info;        
+                }        
+            }        
+            return null;        
+        };        
+                
+        /**        
+         * 注入用的卡片对象（思源前端 `ICard` 的形状）。        
+         *        
+         * `state` 一律填 0（新卡）：原生界面在 `state !== 0` 时会多一个「重置」菜单项，        
+         * 那会真的调用 `/api/riff/resetRiffCards` 改动闪卡 —— 自测卡不该有这个入口。        
+         * `nextDues` 必须给全 0..4：原生界面显示评分按钮时直接读 `nextDues[btnIndex - 1]`。        
+         */        
+        const buildPinCard = (deckID, info) => {        
+            const nextDues = {};        
+            for (let i = 0; i <= 4; i++) {        
+                nextDues[i] = SELF_TEST_DUE;        
+            }        
+            return {        
+                deckID,        
+                cardID: info.cardID,        
+                blockID: info.blockID,        
+                nextDues,        
+                lapses: info.lapses,        
+                lastReview: info.lastReview,        
+                reps: info.reps,        
+                state: 0,        
+            };        
+        };        
+                
+        /**        
+         * 把钉卡应用到这一轮队列上。**原地改** `cardsData` 并把它原样返回。        
+         *        
+         * @returns {{cardsData: object, mode: "none"|"reorder"|"inject", selfTest: boolean}}        
+         *   mode=reorder 表示目标卡本来就在到期队列里（已到期）；mode=inject 表示没到期、注入了队首，        
+         *   此时 selfTest=true，调用方必须拦下这次评分，不让它写回闪卡。        
+         */        
+        const applyPin = (cardsData, pin) => {        
+            if (!cardsData || !Array.isArray(cardsData.cards) || !pin || !pin.cardID) {        
+                return {cardsData, mode: "none", selfTest: false};        
+            }        
+            const cards = cardsData.cards;        
+            const at = cards.findIndex((c) => c && (c.cardID === pin.cardID || (pin.blockID && c.blockID === pin.blockID)));        
+            if (at === 0) {        
+                return {cardsData, mode: "reorder", selfTest: false};        
+            }        
+            if (at > 0) {        
+                const [card] = cards.splice(at, 1);        
+                cards.unshift(card);        
+                return {cardsData, mode: "reorder", selfTest: false};        
+            }        
+            if (!pin.card) {        
+                return {cardsData, mode: "none", selfTest: false};        
+            }        
+            cards.unshift(pin.card);        
+            /* 计数只影响这一轮界面上的「x / y」显示，不写回任何数据。 */        
+            cardsData.unreviewedCount = (cardsData.unreviewedCount | 0) + 1;        
+            cardsData.unreviewedNewCardCount = (cardsData.unreviewedNewCardCount | 0) + 1;        
+            return {cardsData, mode: "inject", selfTest: true};        
+        };        
+                
         module.exports = {SELF_TEST_DUE, PIN_TTL_MS, deckCardOf, findDeckCard, buildPinCard, applyPin};
     };
 
@@ -6113,24 +6269,26 @@
         /* ---------- S → 阶段 / 叶量 ---------- */
         
         /*
-         * 阶段阈值对齐 §6.1 的「学会 / 掌握」：S ≥ 7 学会（小树），S ≥ 30 掌握。
-         * 方案里真正的「成材」要 S ≥ 120 且过验收三 —— MVP 没有验收门（§16 先不做），
-         * 这里先让 S ≥ 30 落到「成材」这一档，好让阶段看得出推进；
-         * 验收门落地后应改为**验收驱动**，阶段不再由 S 自动升。
+         * 阶段与叶量档位一一对应，共用同一套 S 阈值：
+         * 发芽 zero / 幼苗 sparse / 小树 normal / 大树 dense / 成材 full。
          */
-        const STAGE_SAPLING = 7;
-        const STAGE_MASTERED = 30;
+        const TIER_SPARSE = 3;
+        const TIER_NORMAL = 7;
+        const TIER_DENSE = 30;
         
         const stageOf = (x) => {
             const r = srsOf(x);
             if (!r.reps) {
                 return "发芽";
             }
-            if (r.s < STAGE_SAPLING) {
+            if (r.s < TIER_SPARSE) {
                 return "幼苗";
             }
-            if (r.s < STAGE_MASTERED) {
+            if (r.s < TIER_NORMAL) {
                 return "小树";
+            }
+            if (r.s < TIER_DENSE) {
+                return "大树";
             }
             return "成材";
         };
@@ -6140,13 +6298,13 @@
             if (!r.reps) {
                 return "zero";
             }
-            if (r.s < 3) {
+            if (r.s < TIER_SPARSE) {
                 return "sparse";
             }
-            if (r.s < STAGE_SAPLING) {
+            if (r.s < TIER_NORMAL) {
                 return "normal";
             }
-            if (r.s < STAGE_MASTERED) {
+            if (r.s < TIER_DENSE) {
                 return "dense";
             }
             return "full";
@@ -6155,7 +6313,7 @@
         /* ---------- 结算一次复习 ---------- */
         
         /** 阶段 / 叶量的先后顺序：用来判断一次复习让树「长了」还是「掉了」。 */
-        const STAGE_ORDER = {发芽: 0, 幼苗: 1, 小树: 2, 成材: 3};
+        const STAGE_ORDER = {发芽: 0, 幼苗: 1, 小树: 2, 大树: 3, 成材: 4};
         const LEAF_ORDER = {zero: 0, sparse: 1, normal: 2, dense: 3, full: 4};
         
         /** 自评三档：记得 / 模糊 / 忘了。认识题只有对（3）错（1）。 */
@@ -6494,1446 +6652,1563 @@
 
     /* ==================== src/stand.js ==================== */
     __mods["stand.js"] = function (module, exports, require) {
-        /**
-         * 林分视图模型：词卡列表 → 图元模型（与渲染后端无关）。
-         *
-         * 为什么不用 core.viewForest：它画的是原型自带的预设词表（模块级 WORDS + DYN 轮换），
-         * 而插件要画的是**用户自己的词**，生长状态也来自记忆模型而不是轮换。
-         * 所以这里照着 viewForest / autoPageSize 的做法重写一遍，词表换成参数传进来 ——
-         * 布局求解器、单树生成器、指标、渲染器全部复用 core，不另起一套。
-         *
-         * 与原型的两点刻意差异：
-         *   · 词表与每棵树的形态参数来自词卡（cards.js），不是 DYN；
-         *   · 树多了不靠 DYN 造差异 —— 差异来自用户真实的记忆状态。
-         */
-        const core = require("./core.js");
-        const {cardToParams} = require("./cards.js");
-        
-        const {
-            generateTree, layoutForest, forestMetrics,
-            GROUND, mix, dstr, ellipse, clamp, r2, aerialPrims, stageName,
-            mulberry32, hashStr,
-        } = core;
-        
-        /* ============================================================
-         * 天空带与远山（林分视图顶部的「留白」）
-         *
-         * 顶部留白原本是给悬停单词提示留的位置，但只有几个像素 —— 提示一弹出来就盖住第一排的树苗。
-         * 现在把它做成一条真正的天空带：整片林子下移 `sky` 像素，带内没有任何树，
-         * 提示永远落在天空里；同时把这条空白画成天空 + 远山（白天），不再是一片空。
-         *
-         * 昼夜切换**以后再加**：所有颜色都放在 SKY_THEMES 里，buildStand 收 `timeOfDay`，
-         * 届时按「显示时间」选主题即可，图元结构不用动。现在只有 day。
-         * ============================================================ */
-        const SKY_THEMES = {
-            day: {
-                /** 天顶 → 地平线的渐变两端（用色带模拟，core.buildSVG 的图元只吃纯色 fill） */
-                top: "#7fbde8",
-                bottom: "#eef6f1",
-                /** 太阳：位置按画布宽 / 天空带高的比例定，重绘不跳 */
-                sun: {f: "#fff3bd", halo: "#fffbe2", x: 0.86, y: 0.34, r: 13, haloK: 2.2, haloO: 0.6},
-                /** 云：固定三朵，避开左上角（那里是单词提示的位置） */
-                clouds: [
-                    {x: 0.44, y: 0.3, s: 1},
-                    {x: 0.66, y: 0.52, s: 0.78},
-                    {x: 0.3, y: 0.62, s: 0.66},
-                ],
-                cloud: {f: "#ffffff", o: 0.86},
-                /** 远山由远到近：越远越淡越冷、山脚越高；越近越实、略带绿。 */
-                hills: [
-                    {f: "#c3d8e6", lift: 0.66, amp: 0.3, seed: 3, step: 46},
-                    {f: "#a9c4d3", lift: 0.38, amp: 0.26, seed: 11, step: 38},
-                    {f: "#93b3a9", lift: 0.14, amp: 0.22, seed: 23, step: 30},
-                ],
-            },
-            /* night: {...} —— 以后按显示时间加在这里，结构与 day 一致即可 */
-        };
-        
-        /** 一条山脊：固定种子 + 正弦叠加，宽度方向平滑，封口到 bottomY（会被地面盖住）。 */
-        const ridgePath = (W, baseY, amp, seed, step, bottomY) => {
-            const rnd = mulberry32(hashStr("word-forest-sky-" + seed));
-            const pts = [];
-            for (let x = -step; x <= W + step; x += step) {
-                const n = Math.sin(x * 0.012 + seed) * 0.5 + Math.sin(x * 0.031 + seed * 1.7) * 0.3 + (rnd() - 0.5) * 0.35;
-                pts.push([x, baseY - amp * (0.55 + 0.45 * n)]);
-            }
-            const cmds = [["M", r2(pts[0][0]), r2(pts[0][1])]];
-            for (let i = 1; i < pts.length; i++) {
-                /* 以前一点作控制点、过两点的中点 —— 折线就成了起伏的山脊 */
-                const p0 = pts[i - 1];
-                const p1 = pts[i];
-                cmds.push(["Q", r2(p0[0]), r2(p0[1]), r2((p0[0] + p1[0]) / 2), r2((p0[1] + p1[1]) / 2)]);
-            }
-            const last = pts[pts.length - 1];
-            cmds.push(["L", r2(last[0]), r2(last[1])]);
-            cmds.push(["L", r2(last[0]), r2(bottomY)]);
-            cmds.push(["L", r2(pts[0][0]), r2(bottomY)]);
-            cmds.push(["Z"]);
-            return dstr(cmds);
-        };
-        
-        /** 一朵云 = 几个椭圆拼成的同一 path（一个 path 里多个子路径，一起 fill）。 */
-        const cloudPath = (cx, cy, s) => dstr([]
-            .concat(ellipse(cx, cy, 24 * s, 7.5 * s))
-            .concat(ellipse(cx - 11 * s, cy - 5 * s, 11 * s, 8 * s))
-            .concat(ellipse(cx + 6 * s, cy - 7 * s, 13 * s, 9.5 * s))
-            .concat(ellipse(cx + 17 * s, cy - 1 * s, 9 * s, 6 * s)));
-        
-        /**
-         * 生成天空带的图元（纯数据，渲染层照着画；每项 {k, f, o?, d}）。
-         * @param {number} W        画布宽
-         * @param {number} skyH     天空带高度（没有任何树落在这条带里）
-         * @param {number} horizon  地平线 y（地面顶边）—— 天空一直铺到这里
-         * @param {string} timeOfDay 主题名，现在只有 "day"
-         */
-        const buildSky = (W, skyH, horizon, timeOfDay) => {
-            const th = SKY_THEMES[timeOfDay] || SKY_THEMES.day;
-            const out = [];
-            /* 天空：色带自上而下由天顶过渡到地平线；每条多画 0.6px 免得露出缝 */
-            const BANDS = 14;
-            for (let i = 0; i < BANDS; i++) {
-                const y0 = horizon * i / BANDS;
-                const y1 = horizon * (i + 1) / BANDS + 0.6;
-                out.push({
-                    k: "sky", f: mix(th.top, th.bottom, i / (BANDS - 1)),
-                    d: dstr([["M", 0, r2(y0)], ["L", W, r2(y0)], ["L", W, r2(y1)], ["L", 0, r2(y1)], ["Z"]]),
-                });
-            }
-            /* 太阳：一圈淡光晕 + 本体 */
-            if (th.sun) {
-                const cx = W * th.sun.x;
-                const cy = skyH * th.sun.y;
-                out.push({k: "sun", f: th.sun.halo, o: th.sun.haloO, d: dstr(ellipse(cx, cy, th.sun.r * th.sun.haloK, th.sun.r * th.sun.haloK))});
-                out.push({k: "sun", f: th.sun.f, d: dstr(ellipse(cx, cy, th.sun.r, th.sun.r))});
-            }
-            /* 云 */
-            (th.clouds || []).forEach((c) => {
-                out.push({k: "cloud", f: th.cloud.f, o: th.cloud.o, d: cloudPath(W * c.x, skyH * c.y, c.s)});
-            });
-            /* 远山：由远到近画，最后一层离地平线最近 */
-            (th.hills || []).forEach((hl) => {
-                const baseY = horizon - skyH * hl.lift;
-                out.push({k: "hill", f: hl.f, d: ridgePath(W, baseY, skyH * hl.amp, hl.seed, hl.step, horizon + 2)});
-            });
-            return out;
-        };
-        
-        /**
-         * 量一棵树的「尺寸」：先按 scale=1 生成一次，量出冠宽 / 冠高，布局才有依据。
-         *
-         * 结果按词卡对象缓存（WeakMap）：自动分页要对**全部页**反复试每页树数，
-         * 不缓存就是几千次 generateTree —— 683 张卡的实测从几百毫秒降到几十毫秒。
-         *
-         * 缓存带指纹：词卡对象是同一个但字段被改了（改词缀、改阶段、摘了果），
-         * 指纹就变了，尺寸重新量 —— 否则「改一棵树只影响那棵树」会被缓存吃掉。
-         */
-        const dimsCache = new WeakMap();
-        
-        /** 参与形态 / 生长的字段（card.text 那些展示文本不影响树，不必进指纹）。 */
-        const SHAPE_FIELDS = [
-            "id", "word", "pos", "syl", "affix", "etym", "root", "phyl", "graft", "graftLeaf",
-            "refs", "pickedIdx", "fn", "fv", "fo", "stage", "leafTier", "overdue",
-        ];
-        const fingerprint = (card) => JSON.stringify(SHAPE_FIELDS.map((f) => card[f]));
-        
-        const dimsOf = (card) => {
-            const fp = fingerprint(card);
-            let d = dimsCache.get(card);
-            if (!d || d.fp !== fp) {
-                const p = Object.assign(cardToParams(card), {lod: "detail", withSoil: false, decor: false});
-                const t = generateTree(p);
-                const b = t.bounds;
-                d = {
-                    fp, p, t,
-                    cw: b.maxX - b.minX, ch: -b.minY,
-                    vigor: 0.74 + 0.26 * clamp(p.growth, 0, 1),
-                    bminX: b.minX, bmaxX: b.maxX, bminY: b.minY, bmaxY: b.maxY,
-                };
-                dimsCache.set(card, d);
-            }
-            return d;
-        };
-        
-        /**
-         * 词卡 → 布局求解器要的 item。
-         *
-         * 注意 `t`（生成好的树）是**共享**的：谁要改它的图元，先复制（见 buildStand 里的 cloneTree）。
-         */
-        const itemsOf = (cards) => cards.map((card, i) => Object.assign({}, dimsOf(card), {
-            card, zone: "all", idx: i,
-        }));
-        
-        /** 复制一棵树（图元数组另起一份），免得改图元时污染缓存里那棵。 */
-        const cloneTree = (t) => Object.assign({}, t, {prims: t.prims.slice()});
-        
-        /** layoutForest 的最大缩放（与 core 一致）—— 自适应阈值要用它估「自然冠宽」。 */
-        const MAX_SCALE = 1.7;
-        
-        /**
-         * 自动每页树数：给定画布宽度，求「放几棵还能保持可辨」。
-         *
-         * 做法与 core.autoPageSize 一致：二分试每页树数，用同一个求解器实测，
-         * 测**全部页里最坏的一页**（每页的词不同，冠宽差异很大）。
-         * 推算时用比验收更严的阈值 —— 不留余量会卡在边界上。
-         *
-         * 与原型唯一的差别是**按页的幼苗兜底**：
-         * 46px 是按成树量的经验值，可一片刚种下的幼苗天生就小 —— 实测 683 张新卡
-         * 即使放到最大缩放也只有 35px 冠宽，拿成树的尺子量幼苗，二分会一路退到
-         * 「每页 1 棵」，683 页根本没法看。
-         * 所以每一页各自定下限：整页树放到最大缩放**够得着**严格阈值就用严格阈值（成树页一步不让），
-         * 够不着才放宽到「该页自然冠宽 × 0.75」（且不低于 24px）。
-         * 遮挡与露出率不放松 —— 放宽的只是「树本身小」，不是「排得密」。
-         */
-        const solvePageSize = (cards, W, opt) => {
-            opt = opt || {};
-            const minCrown = opt.minCrown || 46;      // 可辨下限（实测结论）
-            const minVis = opt.minVis || 0.34;
-            const maxOv = opt.maxOv || 0.45;
-            const margin = opt.margin == null ? 0.03 : opt.margin;
-            const H = +opt.height || 0;               // 目标高度：求解时按真实行数实测
-            const N = cards.length;
-            const avgNat = N
-                ? cards.reduce((a, c) => {
-                    const d = dimsOf(c);
-                    return a + d.cw * d.vigor;
-                }, 0) / N
-                : 0;
-            const natural = avgNat * MAX_SCALE;       // 这批树放到最大缩放时，冠宽大概多少
-            const strict = minCrown + 2;
-            const limVis = minVis + margin;
-            const limOv = maxOv - margin;
-        
-            const measure = (per) => {
-                const pages = Math.max(1, Math.ceil(N / per));
-                let worstCrown = 1e9;
-                let worstVis = 1;
-                let worstOv = 0;
-                let ok = true;
-                let relaxed = false;
-                for (let pg = 1; pg <= pages; pg++) {
-                    const items = itemsOf(cards.slice((pg - 1) * per, pg * per));
-                    if (!items.length) {
-                        continue;
-                    }
-                    const L = layoutForest(items, W, {order: "alpha", targetH: H});
-                    const crown = items.reduce((a, it) => a + it.cw * it.vigor * L.scale * (it.rowF || 1), 0) / items.length;
-                    /* 这一页的可辨下限：整页树放到最大缩放都够不着严格阈值（一片幼苗）才放宽，
-                       够得着就用严格阈值 —— 成树页一步都不让。 */
-                    const pageNat = items.reduce((a, it) => a + it.cw * it.vigor, 0) / items.length * MAX_SCALE;
-                    const limPage = pageNat >= strict ? strict : Math.max(24, pageNat * 0.75);
-                    if (limPage < strict) {
-                        relaxed = true;
-                    }
-                    worstCrown = Math.min(worstCrown, crown);
-                    worstVis = Math.min(worstVis, L.minVis);
-                    if (L.warn || crown < limPage) {
-                        ok = false;
-                    }
-                    /* 同排重叠要实测，不能只看求解器的目标值。同排判定用 row，不用包围盒底边 */
-                    const bs = items.map((it) => ({
-                        x0: it.x - it.cw * it.vigor * it.scale / 2,
-                        x1: it.x + it.cw * it.vigor * it.scale / 2,
-                        y1: it.y, row: it.row,
-                    }));
-                    for (let i = 0; i < bs.length; i++) {
-                        for (let j = i + 1; j < bs.length; j++) {
-                            if (bs[i].row !== bs[j].row) {
-                                continue;
-                            }
-                            const w = Math.min(bs[i].x1, bs[j].x1) - Math.max(bs[i].x0, bs[j].x0);
-                            if (w > 0) {
-                                worstOv = Math.max(worstOv, w / Math.min(bs[i].x1 - bs[i].x0, bs[j].x1 - bs[j].x0));
-                            }
-                        }
-                    }
-                }
-                return {
-                    per, pages, worstCrown, worstVis, worstOv, relaxed,
-                    ok: ok && worstVis >= limVis && worstOv <= limOv,
-                };
-            };
-        
-            /* per 越大冠宽越小，单调，可以二分。
-               上限原写死 60（按 4 行估的）；给了目标高度后行数变多，一页要放得下更多树
-               才能既铺满面板又保持行内密度，所以用 N 做上限，由指标自己收敛。
-               没给高度时仍守住 60 —— 保持旧的每页树数不变，不打扰没传高度的调用方。 */
-            const search = () => {
-                let lo = 1;
-                let hi = H ? N : Math.min(N, 60);
-                let best = 1;
-                let info = null;
-                while (lo <= hi) {
-                    const mid = (lo + hi) >> 1;
-                    const r = measure(mid);
-                    if (r.ok) {
-                        best = mid;
-                        info = r;
-                        lo = mid + 1;
-                    } else {
-                        hi = mid - 1;
-                    }
-                }
-                if (!info) {
-                    info = measure(best);
-                }
-                return {best, info};
-            };
-        
-            const {best, info} = search();
-        
-            return {
-                per: best, crown: info.worstCrown, pages: Math.max(1, Math.ceil(N / best)),
-                relaxed: info.relaxed, natural, strict,
-            };
-        };
-        
-        /**
-         * 生成林分视图模型。
-         *
-         * @param {Card[]} cards 词卡（任意顺序，内部按字母 A→Z 排）
-         * @param {Object} opt
-         * @param {number}  opt.width      画布宽度（像素）
-         * @param {number}  opt.height     目标画布高度（像素）：面板可用高度，让整片林子铺满面板
-         * @param {boolean} opt.autoPage   是否自动求每页树数（默认 true）
-         * @param {number}  opt.pageSize   手动指定每页树数（0 = 不分页）
-         * @param {number}  opt.page       第几页（从 1 起）
-         * @param {boolean} opt.aerial     空气透视（林分档要认树，透视比森林档弱）
-         * @param {number}  opt.aerialK    透视强度
-         * @param {boolean} opt.lod        是否按落位缩放降档（园内档抽稀叶片）
-         * @param {boolean} opt.mycelium   是否画地下菌丝
-         * @param {number}  opt.sky        天空带高度（像素，默认 0 = 不启用）：整片林子下移这么多，
-         *                                 带内不放树，渲染层在这里画天空与远山，悬停的单词提示也落在这里
-         * @param {string}  opt.timeOfDay  天空主题（默认 "day"；昼夜切换以后再加，结构已留好）
-         */
-        const buildStand = (cards, opt) => {
-            opt = opt || {};
-            const W = +opt.width || 720;
-            const Htarget = +opt.height || 0;
-            /* 天空带：整片林子下移这么多像素，带内不放树 —— 悬停的单词提示落在这里，不会盖住树苗。
-               0 = 不启用（旧行为：树顶贴着画布上沿），面板渲染时传 SKY_H。 */
-            const sky = Math.max(0, Math.round(+opt.sky || 0));
-            const forestH = Htarget > 0 ? Math.max(0, Htarget - sky) : 0;
-            const u = W / 720;
-            const trees = [];
-            const labels = [];
-            const hot = [];
-            const ground = [];
-            const myc = [];
-        
-            /* 按字母 A→Z 排序：一眼能按字母找词（分页也按这个顺序切） */
-            const sorted = cards.slice().sort((a, b) => {
-                const x = String(a.word).toLowerCase();
-                const y = String(b.word).toLowerCase();
-                return x < y ? -1 : x > y ? 1 : 0;
-            });
-            const N = sorted.length;
-        
-            /* 分页：一屏只画得下一页。不分页时几百棵会被压到几像素冠宽，
-               指标全都「达标」但完全不可辨 —— 那种达标没有意义。 */
-            let per = (+opt.pageSize > 0) ? Math.min(+opt.pageSize, N) : N;
-            let auto = null;
-            if (opt.autoPage !== false && N > 0) {
-                /* 自动分页按「森林区」的高度求每页树数：天空带不种树，不能算进去 */
-                auto = solvePageSize(sorted, W, Object.assign({}, opt, {height: forestH}));
-                per = Math.min(N, auto.per);
-            }
-            per = Math.max(1, per);
-            const pages = Math.max(1, Math.ceil(N / per));
-            const page = Math.min(pages, Math.max(1, +opt.page || 1));
-            const slice = sorted.slice((page - 1) * per, page * per);
-        
-            const items = itemsOf(slice);
-            const L = layoutForest(items, W, {
-                aerial: opt.aerial !== false, order: "alpha", targetH: forestH,
-            });
-            /* 画布总高 = 森林区 + 天空带；地平线、树的落位、菌丝、热区一律跟着下移 sky */
-            const H = L.H + sky;
-            const gy = L.gy + sky;
-        
-            /* 地面：整片连续，只有一种颜色（方案 §4.2：土地统一一色） */
-            ground.push({f: GROUND.top, d: dstr([["M", 0, gy], ["L", W, gy], ["L", W, H], ["L", 0, H], ["Z"]])});
-            ground.push({
-                f: mix(GROUND.top, "#ffffff", 0.2),
-                d: dstr([["M", 0, gy], ["L", W, gy], ["L", W - 10 * u, gy + 34 * u], ["L", 10 * u, gy + 34 * u], ["Z"]]),
-            });
-        
-            /* 落位：按最终缩放决定 LOD，再生成一次（园内档抽稀叶片） */
-            const akF = opt.aerial === false ? 0 : clamp(opt.aerialK == null ? 1 : +opt.aerialK, 0, 2) * 0.75;
-            items.forEach((it) => {
-                const lod = (opt.lod !== false && it.scale * 100 < 80) ? "garden" : "detail";
-                /* 缓存里的树是共享的：要么复制一份再改图元，要么按 LOD 重新生成 */
-                const t = lod === "detail" ? cloneTree(it.t) : generateTree(Object.assign({}, it.p, {lod}));
-                t.prims.unshift({k: "shadow", z: 1, f: "rgba(0,0,0,0.10)", d: dstr(ellipse(0, 2, 22, 4.5))});
-                /* 空气透视由「颜色」承担：远排更亮更灰更冷，不用半透明（半透明会把树糊成一片） */
-                const dp = L.R > 1 ? 1 - it.row / (L.R - 1) : 0;
-                if (akF > 0) {
-                    t.prims = aerialPrims(t.prims, dp, akF);
-                }
-                trees.push(Object.assign(t, {
-                    x: it.x, y: r2(it.y + sky), scale: it.scale, opacity: 1,
-                    id: "f" + it.idx, row: it.row, depth: r2(dp),
-                    info: {
-                        cardId: it.card.id,
-                        word: it.card.word,
-                        stage: stageName(it.p),
-                        fam: it.card.fam || "",
-                        pos: it.card.pos,
-                        etym: it.card.etym || "",
-                        leaves: t.stats.visible + "/" + t.stats.leaves,
-                    },
-                }));
-            });
-        
-            /* 关键：按 y 全局排序后绘制 —— 否则会出现「远景盖住近景」的遮挡错误 */
-            trees.sort((a, b) => a.y - b.y || a.x - b.x);
-        
-            /* 林分视图不显示单词文字/字母标签：树就是树，悬停或点开才看词。
-               labels 字段保留为空数组，兼容下游对模型结构的预期。 */
-        
-            /* 地下菌丝：只连同排同族的近邻（方案 §13.1：只连水平距离 ≤ 150px 的近邻） */
-            if (opt.mycelium !== false) {
-                const fams = {};
-                trees.forEach((t) => {
-                    (fams[t.info.fam] = fams[t.info.fam] || []).push(t);
-                });
-                Object.keys(fams).forEach((f) => {
-                    const arr = fams[f].sort((a, b) => a.y - b.y || a.x - b.x);
-                    for (let i = 1; i < arr.length; i++) {
-                        const a = arr[i - 1];
-                        const b = arr[i];
-                        if (Math.abs(a.y - b.y) > 6 || Math.abs(a.x - b.x) > 150 * u) {
-                            continue;
-                        }
-                        const y1 = a.y + 7 * u;
-                        const y2 = b.y + 7 * u;
-                        const my = Math.max(y1, y2) + 10 * u + Math.abs(b.x - a.x) * 0.05;
-                        myc.push({
-                            d: dstr([["M", a.x, y1], ["Q", (a.x + b.x) / 2, my, b.x, y2]]),
-                            stroke: mix(GROUND.top, "#ffffff", 0.6), w: 1.5 * u, o: 0.8, fam: f,
-                        });
-                    }
-                });
-            }
-        
-            /* 交互热区：按树冠包围盒 */
-            trees.forEach((t) => {
-                const b = t.bounds;
-                hot.push({
-                    id: t.id,
-                    x: t.x + b.minX * t.scale,
-                    y: t.y + b.minY * t.scale,
-                    w: (b.maxX - b.minX) * t.scale,
-                    h: (b.maxY - b.minY) * t.scale,
-                });
-            });
-        
-            const model = {
-                w: W, h: H, trees, labels, hotspots: hot, ground, mycelium: myc,
-                /* 天空带图元（天空色带 + 太阳 + 云 + 远山）；sky=0 时为空数组，渲染层直接跳过 */
-                sky: sky > 0 ? buildSky(W, sky, gy, opt.timeOfDay) : [],
-                skyH: sky,
-                layout: Object.assign({}, L, {gy, H}),
-                paging: {total: N, per, pages, page, shown: slice.length, auto},
-            };
-            model.metrics = forestMetrics(model);
-            return model;
-        };
-        
+        /**        
+         * 林分视图模型：词卡列表 → 图元模型（与渲染后端无关）。        
+         *        
+         * 为什么不用 core.viewForest：它画的是原型自带的预设词表（模块级 WORDS + DYN 轮换），        
+         * 而插件要画的是**用户自己的词**，生长状态也来自记忆模型而不是轮换。        
+         * 所以这里照着 viewForest / autoPageSize 的做法重写一遍，词表换成参数传进来 ——        
+         * 布局求解器、单树生成器、指标、渲染器全部复用 core，不另起一套。        
+         *        
+         * 与原型的两点刻意差异：        
+         *   · 词表与每棵树的形态参数来自词卡（cards.js），不是 DYN；        
+         *   · 树多了不靠 DYN 造差异 —— 差异来自用户真实的记忆状态。        
+         */        
+        const core = require("./core.js");        
+        const {cardToParams} = require("./cards.js");        
+                
+        const {        
+            generateTree, layoutForest, forestMetrics,        
+            GROUND, mix, dstr, ellipse, clamp, r2, aerialPrims, stageName,        
+            mulberry32, hashStr,        
+        } = core;        
+                
+        /* ============================================================        
+         * 天空带与远山（林分视图顶部的「留白」）        
+         *        
+         * 顶部留白原本是给悬停单词提示留的位置，但只有几个像素 —— 提示一弹出来就盖住第一排的树苗。        
+         * 现在把它做成一条真正的天空带：整片林子下移 `sky` 像素，带内没有任何树，        
+         * 提示永远落在天空里；同时把这条空白画成天空 + 远山（白天），不再是一片空。        
+         *        
+         * 昼夜切换**以后再加**：所有颜色都放在 SKY_THEMES 里，buildStand 收 `timeOfDay`，        
+         * 届时按「显示时间」选主题即可，图元结构不用动。现在只有 day。        
+         * ============================================================ */        
+        const SKY_THEMES = {        
+            day: {        
+                /** 天顶 → 地平线的渐变两端（用色带模拟，core.buildSVG 的图元只吃纯色 fill） */        
+                top: "#7fbde8",        
+                bottom: "#eef6f1",        
+                /** 太阳：位置按画布宽 / 天空带高的比例定，重绘不跳 */        
+                sun: {f: "#fff3bd", halo: "#fffbe2", x: 0.86, y: 0.34, r: 13, haloK: 2.2, haloO: 0.6},        
+                /** 云：固定三朵，避开左上角（那里是单词提示的位置） */        
+                clouds: [        
+                    {x: 0.44, y: 0.3, s: 1},        
+                    {x: 0.66, y: 0.52, s: 0.78},        
+                    {x: 0.3, y: 0.62, s: 0.66},        
+                ],        
+                cloud: {f: "#ffffff", o: 0.86},        
+                /** 远山由远到近：越远越淡越冷、山脚越高；越近越实、略带绿。 */        
+                hills: [        
+                    {f: "#c3d8e6", lift: 0.66, amp: 0.3, seed: 3, step: 46},        
+                    {f: "#a9c4d3", lift: 0.38, amp: 0.26, seed: 11, step: 38},        
+                    {f: "#93b3a9", lift: 0.14, amp: 0.22, seed: 23, step: 30},        
+                ],        
+            },        
+            /* night: {...} —— 以后按显示时间加在这里，结构与 day 一致即可 */        
+        };        
+                
+        /** 一条山脊：固定种子 + 正弦叠加，宽度方向平滑，封口到 bottomY（会被地面盖住）。 */        
+        const ridgePath = (W, baseY, amp, seed, step, bottomY) => {        
+            const rnd = mulberry32(hashStr("word-forest-sky-" + seed));        
+            const pts = [];        
+            for (let x = -step; x <= W + step; x += step) {        
+                const n = Math.sin(x * 0.012 + seed) * 0.5 + Math.sin(x * 0.031 + seed * 1.7) * 0.3 + (rnd() - 0.5) * 0.35;        
+                pts.push([x, baseY - amp * (0.55 + 0.45 * n)]);        
+            }        
+            const cmds = [["M", r2(pts[0][0]), r2(pts[0][1])]];        
+            for (let i = 1; i < pts.length; i++) {        
+                /* 以前一点作控制点、过两点的中点 —— 折线就成了起伏的山脊 */        
+                const p0 = pts[i - 1];        
+                const p1 = pts[i];        
+                cmds.push(["Q", r2(p0[0]), r2(p0[1]), r2((p0[0] + p1[0]) / 2), r2((p0[1] + p1[1]) / 2)]);        
+            }        
+            const last = pts[pts.length - 1];        
+            cmds.push(["L", r2(last[0]), r2(last[1])]);        
+            cmds.push(["L", r2(last[0]), r2(bottomY)]);        
+            cmds.push(["L", r2(pts[0][0]), r2(bottomY)]);        
+            cmds.push(["Z"]);        
+            return dstr(cmds);        
+        };        
+                
+        /** 一朵云 = 几个椭圆拼成的同一 path（一个 path 里多个子路径，一起 fill）。 */        
+        const cloudPath = (cx, cy, s) => dstr([]        
+            .concat(ellipse(cx, cy, 24 * s, 7.5 * s))        
+            .concat(ellipse(cx - 11 * s, cy - 5 * s, 11 * s, 8 * s))        
+            .concat(ellipse(cx + 6 * s, cy - 7 * s, 13 * s, 9.5 * s))        
+            .concat(ellipse(cx + 17 * s, cy - 1 * s, 9 * s, 6 * s)));        
+                
+        /**        
+         * 生成天空带的图元（纯数据，渲染层照着画；每项 {k, f, o?, d}）。        
+         * @param {number} W        画布宽        
+         * @param {number} skyH     天空带高度（没有任何树落在这条带里）        
+         * @param {number} horizon  地平线 y（地面顶边）—— 天空一直铺到这里        
+         * @param {string} timeOfDay 主题名，现在只有 "day"        
+         */        
+        const buildSky = (W, skyH, horizon, timeOfDay) => {        
+            const th = SKY_THEMES[timeOfDay] || SKY_THEMES.day;        
+            const out = [];        
+            /* 天空：色带自上而下由天顶过渡到地平线；每条多画 0.6px 免得露出缝 */        
+            const BANDS = 14;        
+            for (let i = 0; i < BANDS; i++) {        
+                const y0 = horizon * i / BANDS;        
+                const y1 = horizon * (i + 1) / BANDS + 0.6;        
+                out.push({        
+                    k: "sky", f: mix(th.top, th.bottom, i / (BANDS - 1)),        
+                    d: dstr([["M", 0, r2(y0)], ["L", W, r2(y0)], ["L", W, r2(y1)], ["L", 0, r2(y1)], ["Z"]]),        
+                });        
+            }        
+            /* 太阳：一圈淡光晕 + 本体 */        
+            if (th.sun) {        
+                const cx = W * th.sun.x;        
+                const cy = skyH * th.sun.y;        
+                out.push({k: "sun", f: th.sun.halo, o: th.sun.haloO, d: dstr(ellipse(cx, cy, th.sun.r * th.sun.haloK, th.sun.r * th.sun.haloK))});        
+                out.push({k: "sun", f: th.sun.f, d: dstr(ellipse(cx, cy, th.sun.r, th.sun.r))});        
+            }        
+            /* 云 */        
+            (th.clouds || []).forEach((c) => {        
+                out.push({k: "cloud", f: th.cloud.f, o: th.cloud.o, d: cloudPath(W * c.x, skyH * c.y, c.s)});        
+            });        
+            /* 远山：由远到近画，最后一层离地平线最近 */        
+            (th.hills || []).forEach((hl) => {        
+                const baseY = horizon - skyH * hl.lift;        
+                out.push({k: "hill", f: hl.f, d: ridgePath(W, baseY, skyH * hl.amp, hl.seed, hl.step, horizon + 2)});        
+            });        
+            return out;        
+        };        
+                
+        /**        
+         * 量一棵树的「尺寸」：先按 scale=1 生成一次，量出冠宽 / 冠高，布局才有依据。        
+         *        
+         * 结果按词卡对象缓存（WeakMap）：自动分页要对**全部页**反复试每页树数，        
+         * 不缓存就是几千次 generateTree —— 683 张卡的实测从几百毫秒降到几十毫秒。        
+         *        
+         * 缓存带指纹：词卡对象是同一个但字段被改了（改词缀、改阶段、摘了果），        
+         * 指纹就变了，尺寸重新量 —— 否则「改一棵树只影响那棵树」会被缓存吃掉。        
+         */        
+        const dimsCache = new WeakMap();        
+                
+        /** 参与形态 / 生长的字段（card.text 那些展示文本不影响树，不必进指纹）。 */        
+        const SHAPE_FIELDS = [        
+            "id", "word", "pos", "syl", "affix", "etym", "root", "phyl", "graft", "graftLeaf",        
+            "refs", "pickedIdx", "fn", "fv", "fo", "stage", "leafTier", "overdue",        
+        ];        
+        const fingerprint = (card) => JSON.stringify(SHAPE_FIELDS.map((f) => card[f]));        
+                
+        const dimsOf = (card) => {        
+            const fp = fingerprint(card);        
+            let d = dimsCache.get(card);        
+            if (!d || d.fp !== fp) {        
+                const p = Object.assign(cardToParams(card), {lod: "detail", withSoil: false, decor: false});        
+                const t = generateTree(p);        
+                const b = t.bounds;        
+                d = {        
+                    fp, p, t,        
+                    cw: b.maxX - b.minX, ch: -b.minY,        
+                    vigor: 0.74 + 0.26 * clamp(p.growth, 0, 1),        
+                    bminX: b.minX, bmaxX: b.maxX, bminY: b.minY, bmaxY: b.maxY,        
+                };        
+                dimsCache.set(card, d);        
+            }        
+            return d;        
+        };        
+                
+        /**        
+         * 词卡 → 布局求解器要的 item。        
+         *        
+         * 注意 `t`（生成好的树）是**共享**的：谁要改它的图元，先复制（见 buildStand 里的 cloneTree）。        
+         */        
+        const itemsOf = (cards) => cards.map((card, i) => Object.assign({}, dimsOf(card), {        
+            card, zone: "all", idx: i,        
+        }));        
+                
+        /** 复制一棵树（图元数组另起一份），免得改图元时污染缓存里那棵。 */        
+        const cloneTree = (t) => Object.assign({}, t, {prims: t.prims.slice()});        
+                
+        /**        
+         * 林分视图的落影尺寸。        
+         *        
+         * 阴影原先对所有阶段都用同一只椭圆（22 × 4.5）。发芽阶段只有种子 + 两片子叶，        
+         * 植株可见宽度只有十几单位，按成树尺寸画阴影会比芽本身还宽；一片新种的林子里        
+         * 每棵树又挨得很近，阴影便互相叠成一条黑带。        
+         *        
+         * 这里只收窄发芽阶段的阴影（×0.35，宽度约 15 单位，正好贴着芽的可见宽度），        
+         * 幼苗及以上阶段保持原尺寸 —— 它们的树冠已经撑得起原来的落影。        
+         */        
+        const SHADOW_RX = 22;        
+        const SHADOW_RY = 4.5;        
+        const SPROUT_SHADOW_K = 0.35;        
+        const shadowOf = (p) => {        
+            const sprout = clamp(+p.growth, 0, 1) < 0.1;        
+            const k = sprout ? SPROUT_SHADOW_K : 1;        
+            return {k, rx: SHADOW_RX * k, ry: SHADOW_RY * k, sprout};        
+        };        
+                
+        /** layoutForest 的最大缩放（与 core 一致）—— 自适应阈值要用它估「自然冠宽」。 */        
+        const MAX_SCALE = 1.7;        
+                
+        /**        
+         * 自动每页树数：给定画布宽度，求「放几棵还能保持可辨」。        
+         *        
+         * 做法与 core.autoPageSize 一致：二分试每页树数，用同一个求解器实测，        
+         * 测**全部页里最坏的一页**（每页的词不同，冠宽差异很大）。        
+         * 推算时用比验收更严的阈值 —— 不留余量会卡在边界上。        
+         *        
+         * 与原型唯一的差别是**按页的幼苗兜底**：        
+         * 46px 是按成树量的经验值，可一片刚种下的幼苗天生就小 —— 实测 683 张新卡        
+         * 即使放到最大缩放也只有 35px 冠宽，拿成树的尺子量幼苗，二分会一路退到        
+         * 「每页 1 棵」，683 页根本没法看。        
+         * 所以每一页各自定下限：整页树放到最大缩放**够得着**严格阈值就用严格阈值（成树页一步不让），        
+         * 够不着才放宽到「该页自然冠宽 × 0.75」（且不低于 24px）。        
+         * 遮挡与露出率不放松 —— 放宽的只是「树本身小」，不是「排得密」。        
+         */        
+        const solvePageSize = (cards, W, opt) => {        
+            opt = opt || {};        
+            const minCrown = opt.minCrown || 46;      // 可辨下限（实测结论）        
+            const minVis = opt.minVis || 0.34;        
+            const maxOv = opt.maxOv || 0.45;        
+            const margin = opt.margin == null ? 0.03 : opt.margin;        
+            const H = +opt.height || 0;               // 目标高度：求解时按真实行数实测        
+            const N = cards.length;        
+            const avgNat = N        
+                ? cards.reduce((a, c) => {        
+                    const d = dimsOf(c);        
+                    return a + d.cw * d.vigor;        
+                }, 0) / N        
+                : 0;        
+            const natural = avgNat * MAX_SCALE;       // 这批树放到最大缩放时，冠宽大概多少        
+            const strict = minCrown + 2;        
+            const limVis = minVis + margin;        
+            const limOv = maxOv - margin;        
+                
+            const measure = (per) => {        
+                const pages = Math.max(1, Math.ceil(N / per));        
+                let worstCrown = 1e9;        
+                let worstVis = 1;        
+                let worstOv = 0;        
+                let ok = true;        
+                let relaxed = false;        
+                for (let pg = 1; pg <= pages; pg++) {        
+                    const items = itemsOf(cards.slice((pg - 1) * per, pg * per));        
+                    if (!items.length) {        
+                        continue;        
+                    }        
+                    const L = layoutForest(items, W, {order: "alpha", targetH: H});        
+                    const crown = items.reduce((a, it) => a + it.cw * it.vigor * L.scale * (it.rowF || 1), 0) / items.length;        
+                    /* 这一页的可辨下限：整页树放到最大缩放都够不着严格阈值（一片幼苗）才放宽，        
+                       够得着就用严格阈值 —— 成树页一步都不让。 */        
+                    const pageNat = items.reduce((a, it) => a + it.cw * it.vigor, 0) / items.length * MAX_SCALE;        
+                    const limPage = pageNat >= strict ? strict : Math.max(24, pageNat * 0.75);        
+                    if (limPage < strict) {        
+                        relaxed = true;        
+                    }        
+                    worstCrown = Math.min(worstCrown, crown);        
+                    worstVis = Math.min(worstVis, L.minVis);        
+                    if (L.warn || crown < limPage) {        
+                        ok = false;        
+                    }        
+                    /* 同排重叠要实测，不能只看求解器的目标值。同排判定用 row，不用包围盒底边 */        
+                    const bs = items.map((it) => ({        
+                        x0: it.x - it.cw * it.vigor * it.scale / 2,        
+                        x1: it.x + it.cw * it.vigor * it.scale / 2,        
+                        y1: it.y, row: it.row,        
+                    }));        
+                    for (let i = 0; i < bs.length; i++) {        
+                        for (let j = i + 1; j < bs.length; j++) {        
+                            if (bs[i].row !== bs[j].row) {        
+                                continue;        
+                            }        
+                            const w = Math.min(bs[i].x1, bs[j].x1) - Math.max(bs[i].x0, bs[j].x0);        
+                            if (w > 0) {        
+                                worstOv = Math.max(worstOv, w / Math.min(bs[i].x1 - bs[i].x0, bs[j].x1 - bs[j].x0));        
+                            }        
+                        }        
+                    }        
+                }        
+                return {        
+                    per, pages, worstCrown, worstVis, worstOv, relaxed,        
+                    ok: ok && worstVis >= limVis && worstOv <= limOv,        
+                };        
+            };        
+                
+            /* per 越大冠宽越小，单调，可以二分。        
+               上限原写死 60（按 4 行估的）；给了目标高度后行数变多，一页要放得下更多树        
+               才能既铺满面板又保持行内密度，所以用 N 做上限，由指标自己收敛。        
+               没给高度时仍守住 60 —— 保持旧的每页树数不变，不打扰没传高度的调用方。 */        
+            const search = () => {        
+                let lo = 1;        
+                let hi = H ? N : Math.min(N, 60);        
+                let best = 1;        
+                let info = null;        
+                while (lo <= hi) {        
+                    const mid = (lo + hi) >> 1;        
+                    const r = measure(mid);        
+                    if (r.ok) {        
+                        best = mid;        
+                        info = r;        
+                        lo = mid + 1;        
+                    } else {        
+                        hi = mid - 1;        
+                    }        
+                }        
+                if (!info) {        
+                    info = measure(best);        
+                }        
+                return {best, info};        
+            };        
+                
+            const {best, info} = search();        
+                
+            return {        
+                per: best, crown: info.worstCrown, pages: Math.max(1, Math.ceil(N / best)),        
+                relaxed: info.relaxed, natural, strict,        
+            };        
+        };        
+                
+        /**        
+         * 生成林分视图模型。        
+         *        
+         * @param {Card[]} cards 词卡（任意顺序，内部按字母 A→Z 排）        
+         * @param {Object} opt        
+         * @param {number}  opt.width      画布宽度（像素）        
+         * @param {number}  opt.height     目标画布高度（像素）：面板可用高度，让整片林子铺满面板        
+         * @param {boolean} opt.autoPage   是否自动求每页树数（默认 true）        
+         * @param {number}  opt.pageSize   手动指定每页树数（0 = 不分页）        
+         * @param {number}  opt.page       第几页（从 1 起）        
+         * @param {boolean} opt.aerial     空气透视（林分档要认树，透视比森林档弱）        
+         * @param {number}  opt.aerialK    透视强度        
+         * @param {boolean} opt.lod        是否按落位缩放降档（园内档抽稀叶片）        
+         * @param {boolean} opt.mycelium   是否画地下菌丝        
+         * @param {number}  opt.sky        天空带高度（像素，默认 0 = 不启用）：整片林子下移这么多，        
+         *                                 带内不放树，渲染层在这里画天空与远山，悬停的单词提示也落在这里        
+         * @param {string}  opt.timeOfDay  天空主题（默认 "day"；昼夜切换以后再加，结构已留好）        
+         */        
+        const buildStand = (cards, opt) => {        
+            opt = opt || {};        
+            const W = +opt.width || 720;        
+            const Htarget = +opt.height || 0;        
+            /* 天空带：整片林子下移这么多像素，带内不放树 —— 悬停的单词提示落在这里，不会盖住树苗。        
+               0 = 不启用（旧行为：树顶贴着画布上沿），面板渲染时传 SKY_H。 */        
+            const sky = Math.max(0, Math.round(+opt.sky || 0));        
+            const forestH = Htarget > 0 ? Math.max(0, Htarget - sky) : 0;        
+            const u = W / 720;        
+            const trees = [];        
+            const labels = [];        
+            const hot = [];        
+            const ground = [];        
+            const myc = [];        
+                
+            /* 按字母 A→Z 排序：一眼能按字母找词（分页也按这个顺序切） */        
+            const sorted = cards.slice().sort((a, b) => {        
+                const x = String(a.word).toLowerCase();        
+                const y = String(b.word).toLowerCase();        
+                return x < y ? -1 : x > y ? 1 : 0;        
+            });        
+            const N = sorted.length;        
+                
+            /* 分页：一屏只画得下一页。不分页时几百棵会被压到几像素冠宽，        
+               指标全都「达标」但完全不可辨 —— 那种达标没有意义。 */        
+            let per = (+opt.pageSize > 0) ? Math.min(+opt.pageSize, N) : N;        
+            let auto = null;        
+            if (opt.autoPage !== false && N > 0) {        
+                /* 自动分页按「森林区」的高度求每页树数：天空带不种树，不能算进去 */        
+                auto = solvePageSize(sorted, W, Object.assign({}, opt, {height: forestH}));        
+                per = Math.min(N, auto.per);        
+            }        
+            per = Math.max(1, per);        
+            const pages = Math.max(1, Math.ceil(N / per));        
+            const page = Math.min(pages, Math.max(1, +opt.page || 1));        
+            const slice = sorted.slice((page - 1) * per, page * per);        
+                
+            const items = itemsOf(slice);        
+            const L = layoutForest(items, W, {        
+                aerial: opt.aerial !== false, order: "alpha", targetH: forestH,        
+            });        
+            /* 画布总高 = 森林区 + 天空带；地平线、树的落位、菌丝、热区一律跟着下移 sky */        
+            const H = L.H + sky;        
+            const gy = L.gy + sky;        
+                
+            /* 地面：整片连续，只有一种颜色（方案 §4.2：土地统一一色） */        
+            ground.push({f: GROUND.top, d: dstr([["M", 0, gy], ["L", W, gy], ["L", W, H], ["L", 0, H], ["Z"]])});        
+            ground.push({        
+                f: mix(GROUND.top, "#ffffff", 0.2),        
+                d: dstr([["M", 0, gy], ["L", W, gy], ["L", W - 10 * u, gy + 34 * u], ["L", 10 * u, gy + 34 * u], ["Z"]]),        
+            });        
+                
+            /* 落位：按最终缩放决定 LOD，再生成一次（园内档抽稀叶片） */        
+            const akF = opt.aerial === false ? 0 : clamp(opt.aerialK == null ? 1 : +opt.aerialK, 0, 2) * 0.75;        
+            items.forEach((it) => {        
+                const lod = (opt.lod !== false && it.scale * 100 < 80) ? "garden" : "detail";        
+                /* 缓存里的树是共享的：要么复制一份再改图元，要么按 LOD 重新生成 */        
+                const t = lod === "detail" ? cloneTree(it.t) : generateTree(Object.assign({}, it.p, {lod}));        
+                const shadow = shadowOf(it.p);        
+                t.prims.unshift({        
+                    k: "shadow", z: 1, f: "rgba(0,0,0,0.10)",        
+                    d: dstr(ellipse(0, 2, shadow.rx, shadow.ry)),        
+                    /* rx / ry 只供测试与调试读取；渲染层只吃 d / f */        
+                    rx: shadow.rx, ry: shadow.ry, sprout: shadow.sprout,        
+                });        
+                /* 空气透视由「颜色」承担：远排更亮更灰更冷，不用半透明（半透明会把树糊成一片） */        
+                const dp = L.R > 1 ? 1 - it.row / (L.R - 1) : 0;        
+                if (akF > 0) {        
+                    t.prims = aerialPrims(t.prims, dp, akF);        
+                }        
+                trees.push(Object.assign(t, {        
+                    x: it.x, y: r2(it.y + sky), scale: it.scale, opacity: 1,        
+                    id: "f" + it.idx, row: it.row, depth: r2(dp),        
+                    info: {        
+                        cardId: it.card.id,        
+                        word: it.card.word,        
+                        stage: stageName(it.p),        
+                        fam: it.card.fam || "",        
+                        pos: it.card.pos,        
+                        etym: it.card.etym || "",        
+                        leaves: t.stats.visible + "/" + t.stats.leaves,        
+                    },        
+                }));        
+            });        
+                
+            /* 关键：按 y 全局排序后绘制 —— 否则会出现「远景盖住近景」的遮挡错误 */        
+            trees.sort((a, b) => a.y - b.y || a.x - b.x);        
+                
+            /* 林分视图不显示单词文字/字母标签：树就是树，悬停或点开才看词。        
+               labels 字段保留为空数组，兼容下游对模型结构的预期。 */        
+                
+            /* 地下菌丝：只连同排同族的近邻（方案 §13.1：只连水平距离 ≤ 150px 的近邻） */        
+            if (opt.mycelium !== false) {        
+                const fams = {};        
+                trees.forEach((t) => {        
+                    (fams[t.info.fam] = fams[t.info.fam] || []).push(t);        
+                });        
+                Object.keys(fams).forEach((f) => {        
+                    const arr = fams[f].sort((a, b) => a.y - b.y || a.x - b.x);        
+                    for (let i = 1; i < arr.length; i++) {        
+                        const a = arr[i - 1];        
+                        const b = arr[i];        
+                        if (Math.abs(a.y - b.y) > 6 || Math.abs(a.x - b.x) > 150 * u) {        
+                            continue;        
+                        }        
+                        const y1 = a.y + 7 * u;        
+                        const y2 = b.y + 7 * u;        
+                        const my = Math.max(y1, y2) + 10 * u + Math.abs(b.x - a.x) * 0.05;        
+                        myc.push({        
+                            d: dstr([["M", a.x, y1], ["Q", (a.x + b.x) / 2, my, b.x, y2]]),        
+                            stroke: mix(GROUND.top, "#ffffff", 0.6), w: 1.5 * u, o: 0.8, fam: f,        
+                        });        
+                    }        
+                });        
+            }        
+                
+            /* 交互热区：按树冠包围盒 */        
+            trees.forEach((t) => {        
+                const b = t.bounds;        
+                hot.push({        
+                    id: t.id,        
+                    x: t.x + b.minX * t.scale,        
+                    y: t.y + b.minY * t.scale,        
+                    w: (b.maxX - b.minX) * t.scale,        
+                    h: (b.maxY - b.minY) * t.scale,        
+                });        
+            });        
+                
+            const model = {        
+                w: W, h: H, trees, labels, hotspots: hot, ground, mycelium: myc,        
+                /* 天空带图元（天空色带 + 太阳 + 云 + 远山）；sky=0 时为空数组，渲染层直接跳过 */        
+                sky: sky > 0 ? buildSky(W, sky, gy, opt.timeOfDay) : [],        
+                skyH: sky,        
+                layout: Object.assign({}, L, {gy, H}),        
+                paging: {total: N, per, pages, page, shown: slice.length, auto},        
+            };        
+            model.metrics = forestMetrics(model);        
+            return model;        
+        };        
+                
         module.exports = {buildStand, solvePageSize, itemsOf, buildSky, SKY_THEMES};
     };
 
     /* ==================== src/store.js ==================== */
     __mods["store.js"] = function (module, exports, require) {
-        /**
-         * 插件自己的状态。
-         *
-         * 存在思源给插件的数据目录里（plugin.loadData / saveData），**不写用户的笔记**。
-         * 方案 §15：插件对笔记只读不写；游戏层的状态（哪棵树的 S / R、摘了哪些果、
-         * 经营统计）都属于插件自己。
-         *
-         * 约定：
-         *   · 记忆状态与调度相关的字段以后只由复习流程改，游戏层只读（原则 4：外观与调度解耦）；
-         *   · 每次 save 都是整份覆盖，所以改完记得调 save()；
-         *   · 数据结构升级走 version 字段，读到旧版本就按默认值补齐，不做破坏性迁移。
-         */
-        const STORAGE_NAME = "word-forest";
-        
-        /** 当前数据结构的版本号。改字段含义时 +1，并在 migrate() 里补迁移。 */
-        const DATA_VERSION = 5;
-        
-        const {newSrs} = require("./srs.js");
-        const {newFc} = require("./flashcard.js");
-        const {newGrow} = require("./growth.js");
-        
-        const defaults = () => ({
-            version: DATA_VERSION,
-            /** 园：用户选的目录 {notebook, path, name}；null 表示还没选 */
-            garden: null,
-            /** 词卡：文档 ID → Card（形态参数 + 记忆状态）。解析器就绪后由导入流程写入 */
-            cards: {},
-            /** 经营统计：按有效动作跨词累计；每日上限由 growth 管，账本不再按天去重 */
-            ledger: {water: 0, fert: 0, fruits: [], lastLedgerDay: {}},
-            /**
-             * 闪卡联动设置。接入闪卡是**必选项**：确认种下后自动制卡，默认就是 flashcard 模式。
-             * mode=legacy 只作为「制卡还没成功」的临时过渡态保留，不再是用户可选项。
-             * 详见《词林-闪卡成长方案》。
-             */
-            flashcard: {
-                mode: "flashcard",
-                deckID: "",
-                deckName: "词林",
-                boundIds: [],
-                lastSyncDay: "",
-            },
-            /** 视图设置（只影响外观） */
-            settings: {width: 0, autoPage: true, pageSize: 0, aerial: true, aerialK: 1, lod: true, mycelium: true},
-        });
-        
-        /** 旧数据补齐到当前结构：只补缺，不改已有的值。 */
-        const migrate = (saved) => {
-            const base = defaults();
-            if (!saved || typeof saved !== "object") {
-                return base;
-            }
-            const out = Object.assign({}, base, saved);
-            out.version = DATA_VERSION;
-            out.ledger = Object.assign({}, base.ledger, saved.ledger || {});
-            if (!out.ledger.lastLedgerDay || typeof out.ledger.lastLedgerDay !== "object") {
-                out.ledger.lastLedgerDay = {};
-            }
-            out.flashcard = Object.assign({}, base.flashcard, saved.flashcard || {});
-            if (!Array.isArray(out.flashcard.boundIds)) {
-                out.flashcard.boundIds = [];
-            }
-            /* 接入闪卡是必选项：老数据一律升到 flashcard 模式，制卡由加载流程补齐。
-               legacy 只可能在「还没有卡 / 制卡失败」时短暂存在，不作为可选状态保留。 */
-            out.flashcard.mode = "flashcard";
-            out.settings = Object.assign({}, base.settings, saved.settings || {});
-            if (!out.cards || typeof out.cards !== "object") {
-                out.cards = {};
-            }
-            /* v1 → v2：补空复习记录；v2 → v3：补闪卡投影；v3 → v4：补双轨成长字段；
-               v4 → v5：攒次数 / 浇水从「同日只一次」改为「当日计数 + 每日上限」。
-               只补缺，不动已有值 —— 老用户的进度一个字节都不能丢。 */
-            const d = new Date();
-            const localToday = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-            Object.keys(out.cards).forEach((id) => {
-                const c = out.cards[id];
-                if (c && typeof c === "object") {
-                    if (!c.srs) {
-                        c.srs = newSrs();
-                    }
-                    if (!c.fc || typeof c.fc !== "object") {
-                        c.fc = newFc();
-                    }
-                    if (!c.grow || typeof c.grow !== "object") {
-                        c.grow = newGrow();
-                    } else {
-                        /* v4 → v5：给已有的 grow 补新增字段（可浇水次数、掌握度需水量、每日计数），只补缺不覆盖。 */
-                        const hadBankDay = c.grow.bankDay !== undefined;
-                        const fresh = newGrow();
-                        Object.keys(fresh).forEach((k) => {
-                            if (c.grow[k] === undefined) {
-                                c.grow[k] = fresh[k];
-                            }
-                        });
-                        /* 旧字段 lastBankDay 是「同日只攒一次」的日期戳：若今天已攒过，
-                           就按已用 1 次额度迁移，免得重载插件后当天凭空多攒一次。 */
-                        if (!hadBankDay && c.grow.lastBankDay === localToday) {
-                            c.grow.bankDay = localToday;
-                            c.grow.bankToday = 1;
-                        }
-                    }
-                }
-            });
-            if (!out.garden || typeof out.garden !== "object") {
-                out.garden = null;
-            }
-            return out;
-        };
-        
-        /**
-         * @param plugin 思源 Plugin 实例（用它的 loadData / saveData）
-         */
-        const createStore = (plugin) => {
-            let data = defaults();
-            return {
-                get data() {
-                    return data;
-                },
-                /** 读入并迁移；失败时退回默认值（首次运行、或者数据文件损坏）。 */
-                load: async () => {
-                    let saved = null;
-                    try {
-                        saved = await plugin.loadData(STORAGE_NAME);
-                    } catch (e) {
-                        console.error("[word-forest] 读取插件数据失败，改用默认值：", e);
-                    }
-                    data = migrate(saved);
-                    return data;
-                },
-                save: async () => {
-                    try {
-                        await plugin.saveData(STORAGE_NAME, data);
-                    } catch (e) {
-                        console.error("[word-forest] 保存插件数据失败：", e);
-                        throw e;
-                    }
-                },
-                /** 仅用于测试：直接替换整份数据。 */
-                replace: (next) => {
-                    data = migrate(next);
-                    return data;
-                },
-            };
-        };
-        
+        /**        
+         * 插件自己的状态。        
+         *        
+         * 存在思源给插件的数据目录里（plugin.loadData / saveData），**不写用户的笔记**。        
+         * 方案 §15：插件对笔记只读不写；游戏层的状态（哪棵树的 S / R、摘了哪些果、        
+         * 经营统计）都属于插件自己。        
+         *        
+         * 约定：        
+         *   · 记忆状态与调度相关的字段以后只由复习流程改，游戏层只读（原则 4：外观与调度解耦）；        
+         *   · 每次 save 都是整份覆盖，所以改完记得调 save()；        
+         *   · 数据结构升级走 version 字段，读到旧版本就按默认值补齐，不做破坏性迁移。        
+         */        
+        const STORAGE_NAME = "word-forest";        
+                
+        /** 当前数据结构的版本号。改字段含义时 +1，并在 migrate() 里补迁移。 */        
+        const DATA_VERSION = 5;        
+                
+        const {newSrs} = require("./srs.js");        
+        const {newFc} = require("./flashcard.js");        
+        const {newGrow} = require("./growth.js");        
+                
+        const defaults = () => ({        
+            version: DATA_VERSION,        
+            /** 园：用户选的目录 {notebook, path, name}；null 表示还没选 */        
+            garden: null,        
+            /** 词卡：文档 ID → Card（形态参数 + 记忆状态）。解析器就绪后由导入流程写入 */        
+            cards: {},        
+            /** 经营统计：按有效动作跨词累计，浇几次记几次，账本不做按天去重 */        
+            ledger: {water: 0, fert: 0, fruits: [], lastLedgerDay: {}},        
+            /**        
+             * 闪卡联动设置。接入闪卡是**必选项**：确认种下后自动制卡，默认就是 flashcard 模式。        
+             * mode=legacy 只作为「制卡还没成功」的临时过渡态保留，不再是用户可选项。        
+             * 详见《词林-闪卡成长方案》。        
+             */        
+            flashcard: {        
+                mode: "flashcard",        
+                deckID: "",        
+                deckName: "词林",        
+                boundIds: [],        
+                lastSyncDay: "",        
+            },        
+            /** 视图设置（只影响外观） */        
+            settings: {width: 0, autoPage: true, pageSize: 0, aerial: true, aerialK: 1, lod: true, mycelium: true},        
+        });        
+                
+        /** 旧数据补齐到当前结构：只补缺，不改已有的值。 */        
+        const migrate = (saved) => {        
+            const base = defaults();        
+            if (!saved || typeof saved !== "object") {        
+                return base;        
+            }        
+            const out = Object.assign({}, base, saved);        
+            out.version = DATA_VERSION;        
+            out.ledger = Object.assign({}, base.ledger, saved.ledger || {});        
+            if (!out.ledger.lastLedgerDay || typeof out.ledger.lastLedgerDay !== "object") {        
+                out.ledger.lastLedgerDay = {};        
+            }        
+            out.flashcard = Object.assign({}, base.flashcard, saved.flashcard || {});        
+            if (!Array.isArray(out.flashcard.boundIds)) {        
+                out.flashcard.boundIds = [];        
+            }        
+            /* 接入闪卡是必选项：老数据一律升到 flashcard 模式，制卡由加载流程补齐。        
+               legacy 只可能在「还没有卡 / 制卡失败」时短暂存在，不作为可选状态保留。 */        
+            out.flashcard.mode = "flashcard";        
+            out.settings = Object.assign({}, base.settings, saved.settings || {});        
+            if (!out.cards || typeof out.cards !== "object") {        
+                out.cards = {};        
+            }        
+            /* v1 → v2：补空复习记录；v2 → v3：补闪卡投影；v3 → v4：补双轨成长字段；        
+               v4 → v5：攒次数 / 浇水从「同日只一次」改为「当日计数」（只作展示，次数无上限）。        
+               迁移按 newGrow() 的字段列表补缺，后续新增字段（fertBank / quizDay / quizToday）        
+               也自动补上，无需再升版本。只补缺，不动已有值 —— 老用户的进度一个字节都不能丢。 */        
+            const d = new Date();        
+            const localToday = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");        
+            Object.keys(out.cards).forEach((id) => {        
+                const c = out.cards[id];        
+                if (c && typeof c === "object") {        
+                    if (!c.srs) {        
+                        c.srs = newSrs();        
+                    }        
+                    if (!c.fc || typeof c.fc !== "object") {        
+                        c.fc = newFc();        
+                    }        
+                    if (!c.grow || typeof c.grow !== "object") {        
+                        c.grow = newGrow();        
+                    } else {        
+                        /* 给已有的 grow 补新增字段（浇水/施肥次数、答题计数、掌握度需水量、每日计数），只补缺不覆盖。 */        
+                        const hadBankDay = c.grow.bankDay !== undefined;        
+                        const fresh = newGrow();        
+                        Object.keys(fresh).forEach((k) => {        
+                            if (c.grow[k] === undefined) {        
+                                c.grow[k] = fresh[k];        
+                            }        
+                        });        
+                        /* 旧字段 lastBankDay 是「同日只攒一次」的日期戳：若今天已攒过，        
+                           就按已用 1 次额度迁移，免得重载插件后当天凭空多攒一次。 */        
+                        if (!hadBankDay && c.grow.lastBankDay === localToday) {        
+                            c.grow.bankDay = localToday;        
+                            c.grow.bankToday = 1;        
+                        }        
+                    }        
+                }        
+            });        
+            if (!out.garden || typeof out.garden !== "object") {        
+                out.garden = null;        
+            }        
+            return out;        
+        };        
+                
+        /**        
+         * @param plugin 思源 Plugin 实例（用它的 loadData / saveData）        
+         */        
+        const createStore = (plugin) => {        
+            let data = defaults();        
+            return {        
+                get data() {        
+                    return data;        
+                },        
+                /** 读入并迁移；失败时退回默认值（首次运行、或者数据文件损坏）。 */        
+                load: async () => {        
+                    let saved = null;        
+                    try {        
+                        saved = await plugin.loadData(STORAGE_NAME);        
+                    } catch (e) {        
+                        console.error("[word-forest] 读取插件数据失败，改用默认值：", e);        
+                    }        
+                    data = migrate(saved);        
+                    return data;        
+                },        
+                save: async () => {        
+                    try {        
+                        await plugin.saveData(STORAGE_NAME, data);        
+                    } catch (e) {        
+                        console.error("[word-forest] 保存插件数据失败：", e);        
+                        throw e;        
+                    }        
+                },        
+                /** 仅用于测试：直接替换整份数据。 */        
+                replace: (next) => {        
+                    data = migrate(next);        
+                    return data;        
+                },        
+            };        
+        };        
+                
         module.exports = {createStore, defaults, migrate, STORAGE_NAME, DATA_VERSION};
     };
 
     /* ==================== src/sync.js ==================== */
     __mods["sync.js"] = function (module, exports, require) {
-        /**
-         * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。
-         *
-         * 双轨成长（用户 2026-12-16 定，接入闪卡是必选项）：
-         *   · **任何一次闪卡评分** → growth.bankWater 攒一次浇水次数（不播动画、不直接长树），
-         *     并按掌握度调整本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2；
-         *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够额度（不扣已有进度，重试不是惩罚）；
-         *     每卡每天最多攒 3 次、额度最多囤 9 次（growth 里的上限）；
-         *   · 浇水 = 用户在详情页点「浇水」→ useWater 消耗一次次数 → 播洒水壶动画、树 water +1；
-         *     一天可浇多次，每卡每天最多 3 次（growth 里的上限）；
-         *   · 施肥 = 词林自己做题答对 → growth.applyFert（浇水满有效门槛才解锁）；
-         *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。
-         *
-         * 三件事：
-         *   1. 自动制卡：确认种下 / 加载时把未绑定的词卡批量做成闪卡；
-         *   2. 冷对账：按「词林」卡包全量拉快照刷新 fc 展示数据、按 grow 重算枯萎；
-         *   3. 热联动：3.8.x 的 click-flashcard-action / 3.9.0 的 flashcard-review-rating-submitted，
-         *      攒浇水次数 / 调门槛；浇水与施肥由面板动作触发播动画。
-         *
-         * 快照一律走 `/api/riff/getRiffCards {id: 词林卡包ID}`：**不能**用 `getRiffCardsByBlockIDs`，
-         * 内核那个接口只读内置卡包，词林的卡不在里面（详见 deckBlocks 的注释）。
-         * 3.9.0 激活 V2 后该接口由兼容层代理，返回的 riffCardID 正是 V2 的 cardID。
-         *
-         * 依赖全部从外部注入，Node 里可以用假 api / 假 store 直接测。
-         */
-        const {
-            newFc, snapshotMap, project, eventRatingOf,
-        } = require("./flashcard.js");
-        const {growOf, applyToCard, bankWater, useWater, applyFert, touch} = require("./growth.js");
-        const {findDeckCard, buildPinCard, PIN_TTL_MS} = require("./pin.js");
-        
-        /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */
-        const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;
-        /** 按卡包读卡时每页问多少张、最多翻多少页（词林几百张卡，一页就够，兜底防死循环）。 */
-        const DECK_PAGE_SIZE = 200;
-        const DECK_PAGE_MAX = 50;
-        /** 自测拦截只认这一个接口：评分写回闪卡调度。 */
-        const REVIEW_URL = "/api/riff/reviewRiffCard";
-        
-        const createSync = (ctx) => {
-            const store = ctx.store;
-            const api = ctx.api;
-            const getPanel = ctx.getPanel;
-            const showMessage = ctx.showMessage || (() => {});
-            const today = ctx.today;
-        
-            const day = () => {
-                const v = typeof today === "function" ? today() : today;
-                if (v) {
-                    return String(v);
-                }
-                const d = new Date();
-                return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-            };
-        
-            const cfg = () => store.data.flashcard;
-            const isOn = () => !!(cfg() && cfg().mode === "flashcard");
-            const panel = () => {
-                const p = typeof getPanel === "function" ? getPanel() : getPanel;
-                return p || null;
-            };
-            const callPanel = (name, ...args) => {
-                const p = panel();
-                if (p && typeof p[name] === "function") {
-                    p[name](...args);
-                }
-            };
-        
-            /** 园里能制卡的词卡 ID（只认真实文档 ID，不认示例词）。 */
-            const cardIds = () => Object.keys(store.data.cards || {}).filter((id) => DOC_ID_RE.test(id));
-            /** 还没制卡的词卡 ID。 */
-            const unboundIds = () => {
-                const bound = Array.isArray(cfg().boundIds) ? cfg().boundIds : [];
-                return cardIds().filter((id) => !bound.includes(id));
-            };
-        
-            /* ---------- 思源版本：3.9.0 闪卡 V2 ---------- */
-        
-            /** 只在确认 V2 时缓存；没确认就每次再问一次（用户可能中途激活迁移）。 */
-            let v2 = false;
-        
-            /**
-             * 是否已切到 3.9.0 的闪卡 V2 会话。
-             *
-             * 内核 `UseFlashcardV2Compatibility` 认为 Preparing / Active / LegacyDiverged
-             * 都走 V2 兼容层；3.8.x 没有 `/api/flashcard/getMigrationStatus`，调用失败即回退旧路径。
-             * V2 下：旧 riff 接口由兼容层代理、`updateCards` 钩子与 click-flashcard-action 都不再触发，
-             * 但 `openTab({card: {reviewMode: "reinforcement", cardIDs}})` 可以直接开「只学这一张」的会话。
-             */
-            const isV2 = async () => {
-                if (v2 || typeof api.getFlashcardMigrationStatus !== "function") {
-                    return v2;
-                }
-                try {
-                    const s = await api.getFlashcardMigrationStatus();
-                    /* 内核常量是首字母大写（kernel/flashcard/migration_lifecycle.go）：
-                       Legacy / Preparing / Active / LegacyDiverged。这里归一化后再比，
-                       免得大小写或下划线写法一变就整个判定失效。 */
-                    const state = String((s && s.state) || "").toLowerCase().replace(/[^a-z]/g, "");
-                    v2 = state === "active" || state === "preparing" || state === "legacydiverged";
-                } catch (e) {
-                    /* 3.8.x 没有这个接口，或内核还在启动：不缓存，下次再问一次。 */
-                }
-                return v2;
-            };
-        
-            /* ---------- 读卡包：快照与钉卡的唯一数据源 ---------- */
-        
-            /**
-             * 卡包 ID：优先用配置里记的；没有就按卡包名找回来（老数据 / 卡包被重建过）。
-             * 找不到返回 ""，调用方据此当作「园里没有闪卡」。
-             */
-            const resolveDeckID = async () => {
-                const c = cfg();
-                if (!c) {
-                    return "";
-                }
-                if (c.deckID) {
-                    return c.deckID;
-                }
-                const decks = await api.getRiffDecks();
-                const list = Array.isArray(decks) ? decks : [];
-                const found = list.find((d) => d && d.name === c.deckName);
-                if (found && found.id) {
-                    c.deckID = found.id;
-                    return found.id;
-                }
-                return "";
-            };
-        
-            /**
-             * 读卡包里的卡（分页）。`stopAt` 命中就提前收工（单卡刷新 / 钉卡用）。
-             *
-             * 不能用 `/api/riff/getRiffCardsByBlockIDs`：内核那个接口只读**内置卡包**，
-             * 词林的卡在「词林」卡包里，用它永远取不到东西。
-             */
-            const deckBlocks = async (deckID, stopAt) => {
-                const out = [];
-                for (let page = 1; page <= DECK_PAGE_MAX; page++) {
-                    const data = await api.getRiffCards(deckID, page, DECK_PAGE_SIZE);
-                    const blocks = (data && data.blocks) || [];
-                    out.push.apply(out, blocks);
-                    if (stopAt && findDeckCard(blocks, stopAt)) {
-                        break;
-                    }
-                    const pageCount = Number(data && data.pageCount) || 1;
-                    if (page >= pageCount || !blocks.length) {
-                        break;
-                    }
-                }
-                return out;
-            };
-        
-            /** 按卡包读快照 → {blockID: snapshot}。 */
-            const deckSnapshots = async (deckID, stopAt) => snapshotMap({blocks: await deckBlocks(deckID, stopAt)});
-        
-            /**
-             * 拉快照刷新每张卡的 fc 展示数据（reps / lapses / due / lastReview / s）。
-             * **不再由 fc 驱动阶段** —— 阶段只看 grow；这里顺带按 grow 重算枯萎。
-             * 没有快照（含 riffCardID 为空）= 没制卡 / 卡被删了，fc 清空但不回退成长。
-             *
-             * 读卡包失败（网络 / 卡包被删）时整轮跳过、一个字都不改：
-             * 宁可展示数据旧一点，也不能把「读失败」误判成「卡没了」把 fc 全清空。
-             */
-            const syncIds = async (ids, now) => {
-                const t = typeof now === "number" ? now : Date.now();
-                const result = {applied: 0, missing: [], snapshots: {}};
-                if (!ids.length) {
-                    if (cfg()) {
-                        cfg().lastSyncDay = day();
-                    }
-                    return result;
-                }
-                let snaps = {};
-                try {
-                    const deckID = await resolveDeckID();
-                    if (deckID) {
-                        snaps = await deckSnapshots(deckID);
-                    }
-                } catch (e) {
-                    return {applied: 0, missing: [], snapshots: {}, skipped: true, error: e.message};
-                }
-                ids.forEach((id) => {
-                    const card = store.data.cards[id];
-                    if (!card) {
-                        return;
-                    }
-                    const snap = snaps[id] || null;
-                    if (snap) {
-                        result.snapshots[id] = snap;
-                    }
-                    const fc = project(snap, card.fc, t);
-                    /* 只换 fc，再按 grow 重算 stage / leafTier / overdue。 */
-                    const next = applyToCard(Object.assign({}, card, {fc}), card.grow, t);
-                    store.data.cards[id] = next;
-                    result.applied++;
-                    if (!snap) {
-                        result.missing.push(id);
-                    }
-                });
-                if (cfg()) {
-                    cfg().lastSyncDay = day();
-                }
-                return result;
-            };
-        
-            /** 全量冷对账：事件会漏（面板关着、外部复习、枯萎随时间发生），必须能兜底。 */
-            const syncAll = async () => {
-                if (!isOn()) {
-                    return {skipped: true};
-                }
-                const ids = cardIds();
-                const result = ids.length ? await syncIds(ids) : {applied: 0, missing: [], snapshots: {}};
-                await store.save();
-                callPanel("onProjection");
-                return result;
-            };
-        
-            /**
-             * 只刷一张卡的 fc 展示数据，返回卡本身；不落盘，由调用方决定。
-             * 读卡包失败时原样返回这张卡 —— 攒次数 / 调门槛不能因为读快照失败就不给。
-             */
-            const syncOne = async (id, now) => {
-                const card = store.data.cards[id];
-                if (!card) {
-                    return null;
-                }
-                const t = typeof now === "number" ? now : Date.now();
-                let snaps = {};
-                try {
-                    const deckID = await resolveDeckID();
-                    if (deckID) {
-                        snaps = await deckSnapshots(deckID, id);
-                    }
-                } catch (e) {
-                    return card;
-                }
-                const fc = project(snaps[id] || null, card.fc, t);
-                return applyToCard(Object.assign({}, card, {fc}), card.grow, t);
-            };
-        
-            /** 账本按有效动作累计（一天浇多次就记多次）；每日上限由 growth 把关，账本不再按天去重。 */
-            const addLedger = (action) => {
-                const led = store.data.ledger;
-                const key = action === "fert" ? "fert" : "water";
-                led[key] = (led[key] | 0) + 1;
-                return true;
-            };
-        
-            /**
-             * 批量制卡 / 补充制卡。把 unboundIds 的词卡做成闪卡，只写卡包与插件数据。
-             * @param {{notify?: boolean}} opts 静默补制时不弹提示（加载流程用）。
-             */
-            const bind = async (opts) => {
-                const notify = !opts || opts.notify !== false;
-                const ids = unboundIds();
-                if (!ids.length) {
-                    if (notify) {
-                        showMessage("园里的词卡都已制卡，没有需要新增的", 4000, "info");
-                    }
-                    return {added: 0};
-                }
-        
-                let deckID = cfg().deckID;
-                if (!deckID) {
-                    const decks = await api.getRiffDecks();
-                    const found = (Array.isArray(decks) ? decks : []).find((d) => d && d.name === cfg().deckName);
-                    if (found) {
-                        deckID = found.id;
-                    } else {
-                        const created = await api.createRiffDeck(cfg().deckName);
-                        deckID = created && created.id;
-                    }
-                    if (!deckID) {
-                        throw new Error("没能建好闪卡卡包");
-                    }
-                }
-        
-                await api.addRiffCards(deckID, ids);
-                const bound = Array.isArray(cfg().boundIds) ? cfg().boundIds : [];
-                cfg().deckID = deckID;
-                cfg().boundIds = bound.concat(ids);
-                cfg().mode = "flashcard";
-                const result = await syncIds(ids);
-                await store.save();
-                callPanel("onProjection");
-                if (notify && ids.length) {
-                    showMessage("已把 " + ids.length + " 张词卡做成思源闪卡", 4000, "info");
-                }
-                return Object.assign({added: ids.length, deckID}, result);
-            };
-        
-            /** 确认种下 / 加载后自动把新卡补制为闪卡（接入是必选项，不是用户按钮）。 */
-            const ensureBound = async (opts) => {
-                if (!unboundIds().length) {
-                    return {added: 0, skipped: true};
-                }
-                return bind(opts);
-            };
-        
-            /**
-             * 评分事件 → 词卡 ID（= 词卡文档块 ID）。
-             *
-             * 3.8.x 直接给 `card.blockID`；3.9.0 V2 给的是 `cardID`（卡实体 ID，哈希），
-             * `sourceID` 也不是块 ID（是 LegacyQuickSourceID(blockID)）。唯一可靠映射是
-             * 按卡包拉一次快照，用 `riffCardID` 反查 `id`：V2 兼容层下 riffCardID 就是 cardID。
-             */
-            const blockOfEvent = async (detail) => {
-                const legacy = detail.card && detail.card.blockID;
-                if (legacy && store.data.cards[legacy]) {
-                    return legacy;
-                }
-                const cid = detail.cardID || (detail.card && detail.card.cardID);
-                if (!cid) {
-                    return legacy || "";
-                }
-                if (store.data.cards[cid]) {
-                    return cid;
-                }
-                try {
-                    const deckID = await resolveDeckID();
-                    if (!deckID) {
-                        return "";
-                    }
-                    const blocks = await deckBlocks(deckID);
-                    const hit = blocks.find((b) => b && b.riffCardID === cid);
-                    return (hit && hit.id) || "";
-                } catch (e) {
-                    return "";
-                }
-            };
-        
-            /**
-             * 评分事件处理器（3.8.x click-flashcard-action / 3.9.0 flashcard-review-rating-submitted）。
-             * 任何一次评分（again/hard/good/easy）都攒一次浇水次数，同时按掌握度调本阶段门槛；
-             * 翻面 / 跳过（eventRatingOf 返回 null）不碰这棵树。
-             * 真正的浇水由 useWater() 在用户点按钮时执行。快照只刷新 fc 展示数据。
-             */
-            const handleEvent = (detail) => {
-                if (!isOn() || !detail) {
-                    return Promise.resolve(null);
-                }
-                const rating = eventRatingOf(detail);
-                if (!rating) {
-                    return Promise.resolve(null);
-                }
-                return blockOfEvent(detail).then((id) => {
-                    if (!id || !store.data.cards[id]) {
-                        return null;
-                    }
-                    return bankFor(id, rating);
-                }).catch((e) => {
-                    showMessage("闪卡联动失败：" + e.message, 6000, "error");
-                    return null;
-                });
-            };
-        
-            /** 攒一次次数 + 调门槛，写回并重绘；抽出来给两代事件共用。 */
-            const bankFor = (id, rating) => {
-                const now = Date.now();
-                return syncOne(id, now).then((fresh) => {
-                    if (!fresh) {
-                        return null;
-                    }
-                    /* 攒次数 + 调门槛，当日额度由 growth 把关；不记账本（浇水时才记）、不播动画。 */
-                    const outcome = bankWater(fresh, rating, day(), now);
-                    store.data.cards[id] = outcome.card;
-                    /* 只重绘（更新次数 / 门槛显示）；攒次数不播动画，浇水动作才是动画触发点。 */
-                    callPanel("onProjection");
-                    return store.save().then(() => ({
-                        action: null,
-                        rating,
-                        banked: outcome.counted,
-                        thirst: outcome.thirst,
-                        waterNeed: outcome.waterNeed,
-                        reason: outcome.reason,
-                        card: outcome.card,
-                    }));
-                });
-            };
-        
-            /**
-             * 用户手动浇水：消耗一次 bank → water +1 → 可能升级，播洒水壶动画、记账本。
-             * 一天可浇多次，但受 growth 的每日上限约束；返回 null 表示未接入闪卡。
-             * @param {string} id 词卡 ID
-             * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。
-             */
-            const useWaterFor = (id, opts) => {
-                if (!isOn()) {
-                    return null;
-                }
-                const card = store.data.cards[id];
-                if (!card) {
-                    return null;
-                }
-                const outcome = useWater(card, day(), Date.now());
-                if (!outcome.counted) {
-                    return {action: null, counted: false, reason: outcome.reason, card: outcome.card};
-                }
-                store.data.cards[id] = outcome.card;
-                addLedger("water");
-                if (!opts || !opts.quiet) {
-                    /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。 */
-                    callPanel("onProjection");
-                    callPanel("flashFx", "water");
-                }
-                store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
-                return {
-                    action: "water",
-                    counted: true,
-                    leveled: outcome.leveled,
-                    reason: outcome.reason,
-                    card: outcome.card,
-                };
-            };
-        
-            /**
-             * 词林做题答题回传（施肥路径）。
-             * @param {string} id 词卡 ID
-             * @param {boolean} correct 是否答对
-             * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。
-             */
-            const recordQuiz = (id, correct, opts) => {
-                if (!isOn()) {
-                    return null;
-                }
-                const card = store.data.cards[id];
-                if (!card) {
-                    return null;
-                }
-                const now = Date.now();
-                const outcome = correct
-                    ? applyFert(card, day(), now)
-                    : touch(card, now);   /* 答错不惩罚，只算来照看过 */
-                store.data.cards[id] = outcome.card;
-                let action = null;
-                if (correct) {
-                    action = "fert";
-                    if (outcome.counted) {
-                        addLedger("fert");
-                    }
-                }
-                if (!opts || !opts.quiet) {
-                    callPanel("onProjection");
-                    if (action) {
-                        callPanel("flashFx", action);
-                    }
-                }
-                store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
-                return {
-                    action,
-                    counted: outcome.counted,
-                    leveled: outcome.leveled,
-                    reason: outcome.reason,
-                    card: outcome.card,
-                };
-            };
-        
-            /* ---------- 钉卡：从单词树直接复习「这棵树对应的卡」 ---------- */
-        
-            /** 待钉的卡（点完按钮到页签渲染之间有效）；takePin() 一次性取走。 */
-            let pin = null;
-            /** 自测拦截：{cardID, expiresAt}，命中一次即失效。 */
-            let selfTest = null;
-            let origFetch = null;
-            const g = typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : null);
-        
-            /** 假的成功响应：让原生界面以为评分已落库，从而翻到下一张并照常广播事件。 */
-            const fakeOK = () => {
-                const body = {code: 0, msg: "", data: null};
-                return {
-                    ok: true,
-                    status: 200,
-                    statusText: "OK",
-                    headers: {get: (k) => (String(k).toLowerCase() === "content-type" ? "application/json" : null)},
-                    json: () => Promise.resolve(body),
-                    text: () => Promise.resolve(JSON.stringify(body)),
-                };
-            };
-        
-            /**
-             * 只拦一张卡：没到期的卡被钉进队列后，这次评分**不写回闪卡**（不改 FSRS 调度、
-             * 不动复习队列），只让词林自己记账（攒浇水次数 / 调需水量）。
-             * 其余请求一律原样透传。
-             */
-            const installGuard = () => {
-                if (!g || typeof g.fetch !== "function" || origFetch) {
-                    return;
-                }
-                origFetch = g.fetch;
-                g.fetch = function (input, init) {
-                    const armed = selfTest;
-                    if (armed && Date.now() <= armed.expiresAt) {
-                        const url = typeof input === "string" ? input : ((input && (input.url || input.href)) || "");
-                        if (url.indexOf(REVIEW_URL) >= 0 && init && typeof init.body === "string") {
-                            let body = null;
-                            try {
-                                body = JSON.parse(init.body);
-                            } catch (e) {
-                                body = null;
-                            }
-                            if (body && body.cardID === armed.cardID) {
-                                selfTest = null;
-                                return Promise.resolve(fakeOK());
-                            }
-                        }
-                    }
-                    return origFetch.apply(this, arguments);
-                };
-            };
-        
-            /** 武装自测拦截：这一张卡的评分请求本地短路。 */
-            const armSelfTest = (cardID) => {
-                if (!cardID) {
-                    return false;
-                }
-                installGuard();
-                selfTest = {cardID, expiresAt: Date.now() + PIN_TTL_MS * 2};
-                return true;
-            };
-        
-            /** 取走待钉的卡（一次性；过期作废，避免误钉到别的复习会话）。 */
-            const takePin = () => {
-                const p = pin;
-                pin = null;
-                if (!p || Date.now() > p.expiresAt) {
-                    return null;
-                }
-                return p;
-            };
-        
-            /** 还有没有等着被钉的卡（不消费）；判断页签是否需要主动刷新。 */
-            const hasPin = () => !!(pin && Date.now() <= pin.expiresAt);
-        
-            /** 按卡包分页找某个块的卡（拿 riffCardID）。 */
-            const deckCard = async (deckID, blockID) => findDeckCard(await deckBlocks(deckID, blockID), blockID);
-        
-            /**
-             * 从单词树直接复习这张卡。两条路径：
-             *
-             * · **3.9.0 V2（强化复习）**：`openTab({card: {reviewMode: "reinforcement", cardIDs: [cardID]}})`。
-             *   内核 `StartStudySession` 用 cardIDs 构造 `cardID in [...]` 查询，队列就这一张卡；
-             *   reinforcement 跳过 `limitStudyQueueByPreset`（今天的排期预设额度），前端还会带
-             *   `reinforcementLimit: 500` 覆盖新旧卡限额；`ReviewCard` 在强化模式下**不改正常调度**
-             *   （只记练习事件）—— 正好就是「只学这一个词、不打乱闪卡计划、不受额度拦截」。
-             *   不需要 updateCards / pin / 自测拦截。
-             * · **3.8.x（钉卡）**：记下 pin → 打开卡包页签 → updateCards 把目标卡顶到队首。
-             *
-             * @returns {Promise<{ok: boolean, reason?: string, cardID?: string, deckID?: string, mode?: string}>}
-             */
-            const reviewCard = async (id) => {
-                if (!isOn()) {
-                    return {ok: false, reason: "off"};
-                }
-                if (!store.data.cards[id]) {
-                    return {ok: false, reason: "missing"};
-                }
-                if (typeof ctx.openTab !== "function") {
-                    return {ok: false, reason: "noopen"};
-                }
-                try {
-                    await ensureBound({notify: false});
-                    const deckID = await resolveDeckID();
-                    if (!deckID) {
-                        return {ok: false, reason: "deck"};
-                    }
-                    let info = await deckCard(deckID, id);
-                    if (!info) {
-                        /* boundIds 说制过卡、但卡包里找不到（卡被删 / 卡包重建）→ 补制一次再找。
-                           addRiffCards 在内核里是幂等的：一个块在一个卡包里只能有一张卡。 */
-                        await api.addRiffCards(deckID, [id]);
-                        info = await deckCard(deckID, id);
-                    }
-                    if (!info) {
-                        return {ok: false, reason: "nocard"};
-                    }
-                    const deckName = cfg().deckName;
-                    if (await isV2()) {
-                        ctx.openTab({
-                            card: {
-                                type: "all",
-                                id: deckID,
-                                title: deckName,
-                                reviewMode: "reinforcement",
-                                cardIDs: [info.cardID],
-                            },
-                        });
-                        return {ok: true, mode: "reinforcement", cardID: info.cardID, deckID};
-                    }
-                    pin = {
-                        cardID: info.cardID,
-                        blockID: id,
-                        deckID,
-                        card: buildPinCard(deckID, info),
-                        expiresAt: Date.now() + PIN_TTL_MS,
-                    };
-                    ctx.openTab({card: {type: "all", id: deckID, title: deckName}});
-                    return {ok: true, mode: "pin", cardID: info.cardID, deckID};
-                } catch (e) {
-                    pin = null;
-                    showMessage("打开闪卡复习失败：" + e.message, 6000, "error");
-                    return {ok: false, reason: "error", message: e.message};
-                }
-            };
-        
-            /** 打开词林卡包的原生复习（不钉卡，按到期队列复习）。 */
-            const openDeck = () => {
-                if (!isOn() || typeof ctx.openTab !== "function") {
-                    return false;
-                }
-                const deckID = cfg().deckID;
-                if (!deckID) {
-                    return false;
-                }
-                ctx.openTab({card: {type: "all", id: deckID, title: cfg().deckName}});
-                return true;
-            };
-        
-            /** 卸载时还原：把 fetch 还回去、清掉钉卡与自测状态。 */
-            const destroy = () => {
-                if (origFetch && g) {
-                    g.fetch = origFetch;
-                    origFetch = null;
-                }
-                selfTest = null;
-                pin = null;
-            };
-        
-            return {
-                isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent,
-                useWater: useWaterFor, recordQuiz, addLedger, cardIds,
-                reviewCard, openDeck, takePin, hasPin, armSelfTest, destroy,
-            };
-        };
-        
+        /**        
+         * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。        
+         *        
+         * 双轨成长（用户 2026-12-17 定，接入闪卡是必选项）：        
+         *   · **任何一次闪卡评分** → growth.bankWater 同时攒一次浇水次数和一次施肥次数（不播动画、不直接长树），        
+         *     并按掌握度调整本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2；        
+         *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够次数（不扣已有进度，重试不是惩罚）；        
+         *     两种次数都没有上限：同日想攒几次攒几次、库存不封顶；        
+         *   · **浇水两条路**：答题浇水 = 词林内置出题答对 → growth.quizWater 立刻 water +1（每天最多 3 次）；        
+         *     次数浇水 = 用户点按钮 → growth.useWater 消耗一次 bank（无上限）；两条都播洒水壶动画；        
+         *   · **施肥** = 用户点按钮 → growth.applyFert 消耗一次 fertBank（浇水满有效门槛才解锁，无上限）；        
+         *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。        
+         *        
+         * 三件事：        
+         *   1. 自动制卡：确认种下 / 加载时把未绑定的词卡批量做成闪卡；        
+         *   2. 冷对账：按「词林」卡包全量拉快照刷新 fc 展示数据、按 grow 重算枯萎；        
+         *   3. 热联动：3.8.x 的 click-flashcard-action / 3.9.0 的 flashcard-review-rating-submitted，        
+         *      攒浇水次数 / 调门槛；浇水与施肥由面板动作触发播动画。        
+         *        
+         * 快照一律走 `/api/riff/getRiffCards {id: 词林卡包ID}`：**不能**用 `getRiffCardsByBlockIDs`，        
+         * 内核那个接口只读内置卡包，词林的卡不在里面（详见 deckBlocks 的注释）。        
+         * 3.9.0 激活 V2 后该接口由兼容层代理，返回的 riffCardID 正是 V2 的 cardID。        
+         *        
+         * 依赖全部从外部注入，Node 里可以用假 api / 假 store 直接测。        
+         */        
+        const {        
+            newFc, snapshotMap, project, eventRatingOf,        
+        } = require("./flashcard.js");        
+        const {growOf, applyToCard, bankWater, quizWater, useWater, applyFert} = require("./growth.js");        
+        const {findDeckCard, buildPinCard, PIN_TTL_MS} = require("./pin.js");        
+                
+        /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */        
+        const DOC_ID_RE = /^\d{14}-[a-z0-9]{7}$/;        
+        /** 按卡包读卡时每页问多少张、最多翻多少页（词林几百张卡，一页就够，兜底防死循环）。 */        
+        const DECK_PAGE_SIZE = 200;        
+        const DECK_PAGE_MAX = 50;        
+        /** 自测拦截只认这一个接口：评分写回闪卡调度。 */        
+        const REVIEW_URL = "/api/riff/reviewRiffCard";        
+                
+        const createSync = (ctx) => {        
+            const store = ctx.store;        
+            const api = ctx.api;        
+            const getPanel = ctx.getPanel;        
+            const showMessage = ctx.showMessage || (() => {});        
+            const today = ctx.today;        
+                
+            const day = () => {        
+                const v = typeof today === "function" ? today() : today;        
+                if (v) {        
+                    return String(v);        
+                }        
+                const d = new Date();        
+                return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");        
+            };        
+                
+            const cfg = () => store.data.flashcard;        
+            const isOn = () => !!(cfg() && cfg().mode === "flashcard");        
+            const panel = () => {        
+                const p = typeof getPanel === "function" ? getPanel() : getPanel;        
+                return p || null;        
+            };        
+            const callPanel = (name, ...args) => {        
+                const p = panel();        
+                if (p && typeof p[name] === "function") {        
+                    p[name](...args);        
+                }        
+            };        
+                
+            /** 园里能制卡的词卡 ID（只认真实文档 ID，不认示例词）。 */        
+            const cardIds = () => Object.keys(store.data.cards || {}).filter((id) => DOC_ID_RE.test(id));        
+            /** 还没制卡的词卡 ID。 */        
+            const unboundIds = () => {        
+                const bound = Array.isArray(cfg().boundIds) ? cfg().boundIds : [];        
+                return cardIds().filter((id) => !bound.includes(id));        
+            };        
+                
+            /* ---------- 思源版本：3.9.0 闪卡 V2 ---------- */        
+                
+            /** 只在确认 V2 时缓存；没确认就每次再问一次（用户可能中途激活迁移）。 */        
+            let v2 = false;        
+                
+            /**        
+             * 是否已切到 3.9.0 的闪卡 V2 会话。        
+             *        
+             * 内核 `UseFlashcardV2Compatibility` 认为 Preparing / Active / LegacyDiverged        
+             * 都走 V2 兼容层；3.8.x 没有 `/api/flashcard/getMigrationStatus`，调用失败即回退旧路径。        
+             * V2 下：旧 riff 接口由兼容层代理、`updateCards` 钩子与 click-flashcard-action 都不再触发，        
+             * 但 `openTab({card: {reviewMode: "reinforcement", cardIDs}})` 可以直接开「只学这一张」的会话。        
+             */        
+            const isV2 = async () => {        
+                if (v2 || typeof api.getFlashcardMigrationStatus !== "function") {        
+                    return v2;        
+                }        
+                try {        
+                    const s = await api.getFlashcardMigrationStatus();        
+                    /* 内核常量是首字母大写（kernel/flashcard/migration_lifecycle.go）：        
+                       Legacy / Preparing / Active / LegacyDiverged。这里归一化后再比，        
+                       免得大小写或下划线写法一变就整个判定失效。 */        
+                    const state = String((s && s.state) || "").toLowerCase().replace(/[^a-z]/g, "");        
+                    v2 = state === "active" || state === "preparing" || state === "legacydiverged";        
+                } catch (e) {        
+                    /* 3.8.x 没有这个接口，或内核还在启动：不缓存，下次再问一次。 */        
+                }        
+                return v2;        
+            };        
+                
+            /* ---------- 读卡包：快照与钉卡的唯一数据源 ---------- */        
+                
+            /**        
+             * 卡包 ID：优先用配置里记的；没有就按卡包名找回来（老数据 / 卡包被重建过）。        
+             * 找不到返回 ""，调用方据此当作「园里没有闪卡」。        
+             */        
+            const resolveDeckID = async () => {        
+                const c = cfg();        
+                if (!c) {        
+                    return "";        
+                }        
+                if (c.deckID) {        
+                    return c.deckID;        
+                }        
+                const decks = await api.getRiffDecks();        
+                const list = Array.isArray(decks) ? decks : [];        
+                const found = list.find((d) => d && d.name === c.deckName);        
+                if (found && found.id) {        
+                    c.deckID = found.id;        
+                    return found.id;        
+                }        
+                return "";        
+            };        
+                
+            /**        
+             * 读卡包里的卡（分页）。`stopAt` 命中就提前收工（单卡刷新 / 钉卡用）。        
+             *        
+             * 不能用 `/api/riff/getRiffCardsByBlockIDs`：内核那个接口只读**内置卡包**，        
+             * 词林的卡在「词林」卡包里，用它永远取不到东西。        
+             */        
+            const deckBlocks = async (deckID, stopAt) => {        
+                const out = [];        
+                for (let page = 1; page <= DECK_PAGE_MAX; page++) {        
+                    const data = await api.getRiffCards(deckID, page, DECK_PAGE_SIZE);        
+                    const blocks = (data && data.blocks) || [];        
+                    out.push.apply(out, blocks);        
+                    if (stopAt && findDeckCard(blocks, stopAt)) {        
+                        break;        
+                    }        
+                    const pageCount = Number(data && data.pageCount) || 1;        
+                    if (page >= pageCount || !blocks.length) {        
+                        break;        
+                    }        
+                }        
+                return out;        
+            };        
+                
+            /** 按卡包读快照 → {blockID: snapshot}。 */        
+            const deckSnapshots = async (deckID, stopAt) => snapshotMap({blocks: await deckBlocks(deckID, stopAt)});        
+                
+            /**        
+             * 拉快照刷新每张卡的 fc 展示数据（reps / lapses / due / lastReview / s）。        
+             * **不再由 fc 驱动阶段** —— 阶段只看 grow；这里顺带按 grow 重算枯萎。        
+             * 没有快照（含 riffCardID 为空）= 没制卡 / 卡被删了，fc 清空但不回退成长。        
+             *        
+             * 读卡包失败（网络 / 卡包被删）时整轮跳过、一个字都不改：        
+             * 宁可展示数据旧一点，也不能把「读失败」误判成「卡没了」把 fc 全清空。        
+             */        
+            const syncIds = async (ids, now) => {        
+                const t = typeof now === "number" ? now : Date.now();        
+                const result = {applied: 0, missing: [], snapshots: {}};        
+                if (!ids.length) {        
+                    if (cfg()) {        
+                        cfg().lastSyncDay = day();        
+                    }        
+                    return result;        
+                }        
+                let snaps = {};        
+                try {        
+                    const deckID = await resolveDeckID();        
+                    if (deckID) {        
+                        snaps = await deckSnapshots(deckID);        
+                    }        
+                } catch (e) {        
+                    return {applied: 0, missing: [], snapshots: {}, skipped: true, error: e.message};        
+                }        
+                ids.forEach((id) => {        
+                    const card = store.data.cards[id];        
+                    if (!card) {        
+                        return;        
+                    }        
+                    const snap = snaps[id] || null;        
+                    if (snap) {        
+                        result.snapshots[id] = snap;        
+                    }        
+                    const fc = project(snap, card.fc, t);        
+                    /* 只换 fc，再按 grow 重算 stage / leafTier / overdue。 */        
+                    const next = applyToCard(Object.assign({}, card, {fc}), card.grow, t);        
+                    store.data.cards[id] = next;        
+                    result.applied++;        
+                    if (!snap) {        
+                        result.missing.push(id);        
+                    }        
+                });        
+                if (cfg()) {        
+                    cfg().lastSyncDay = day();        
+                }        
+                return result;        
+            };        
+                
+            /** 全量冷对账：事件会漏（面板关着、外部复习、枯萎随时间发生），必须能兜底。 */        
+            const syncAll = async () => {        
+                if (!isOn()) {        
+                    return {skipped: true};        
+                }        
+                const ids = cardIds();        
+                const result = ids.length ? await syncIds(ids) : {applied: 0, missing: [], snapshots: {}};        
+                await store.save();        
+                callPanel("onProjection");        
+                return result;        
+            };        
+                
+            /**        
+             * 只刷一张卡的 fc 展示数据，返回卡本身；不落盘，由调用方决定。        
+             * 读卡包失败时原样返回这张卡 —— 攒次数 / 调门槛不能因为读快照失败就不给。        
+             */        
+            const syncOne = async (id, now) => {        
+                const card = store.data.cards[id];        
+                if (!card) {        
+                    return null;        
+                }        
+                const t = typeof now === "number" ? now : Date.now();        
+                let snaps = {};        
+                try {        
+                    const deckID = await resolveDeckID();        
+                    if (deckID) {        
+                        snaps = await deckSnapshots(deckID, id);        
+                    }        
+                } catch (e) {        
+                    return card;        
+                }        
+                const fc = project(snaps[id] || null, card.fc, t);        
+                return applyToCard(Object.assign({}, card, {fc}), card.grow, t);        
+            };        
+                
+            /** 账本按有效动作累计（浇几次记几次）；次数由 growth 管，账本不做按天去重。 */        
+            const addLedger = (action) => {        
+                const led = store.data.ledger;        
+                const key = action === "fert" ? "fert" : "water";        
+                led[key] = (led[key] | 0) + 1;        
+                return true;        
+            };        
+                
+            /**        
+             * 批量制卡 / 补充制卡。把 unboundIds 的词卡做成闪卡，只写卡包与插件数据。        
+             * @param {{notify?: boolean}} opts 静默补制时不弹提示（加载流程用）。        
+             */        
+            const bind = async (opts) => {        
+                const notify = !opts || opts.notify !== false;        
+                const ids = unboundIds();        
+                if (!ids.length) {        
+                    if (notify) {        
+                        showMessage("园里的词卡都已制卡，没有需要新增的", 4000, "info");        
+                    }        
+                    return {added: 0};        
+                }        
+                
+                let deckID = cfg().deckID;        
+                if (!deckID) {        
+                    const decks = await api.getRiffDecks();        
+                    const found = (Array.isArray(decks) ? decks : []).find((d) => d && d.name === cfg().deckName);        
+                    if (found) {        
+                        deckID = found.id;        
+                    } else {        
+                        const created = await api.createRiffDeck(cfg().deckName);        
+                        deckID = created && created.id;        
+                    }        
+                    if (!deckID) {        
+                        throw new Error("没能建好闪卡卡包");        
+                    }        
+                }        
+                
+                await api.addRiffCards(deckID, ids);        
+                const bound = Array.isArray(cfg().boundIds) ? cfg().boundIds : [];        
+                cfg().deckID = deckID;        
+                cfg().boundIds = bound.concat(ids);        
+                cfg().mode = "flashcard";        
+                const result = await syncIds(ids);        
+                await store.save();        
+                callPanel("onProjection");        
+                if (notify && ids.length) {        
+                    showMessage("已把 " + ids.length + " 张词卡做成思源闪卡", 4000, "info");        
+                }        
+                return Object.assign({added: ids.length, deckID}, result);        
+            };        
+                
+            /** 确认种下 / 加载后自动把新卡补制为闪卡（接入是必选项，不是用户按钮）。 */        
+            const ensureBound = async (opts) => {        
+                if (!unboundIds().length) {        
+                    return {added: 0, skipped: true};        
+                }        
+                return bind(opts);        
+            };        
+                
+            /**        
+             * 评分事件 → 词卡 ID（= 词卡文档块 ID）。        
+             *        
+             * 3.8.x 直接给 `card.blockID`；3.9.0 V2 给的是 `cardID`（卡实体 ID，哈希），        
+             * `sourceID` 也不是块 ID（是 LegacyQuickSourceID(blockID)）。唯一可靠映射是        
+             * 按卡包拉一次快照，用 `riffCardID` 反查 `id`：V2 兼容层下 riffCardID 就是 cardID。        
+             */        
+            const blockOfEvent = async (detail) => {        
+                const legacy = detail.card && detail.card.blockID;        
+                if (legacy && store.data.cards[legacy]) {        
+                    return legacy;        
+                }        
+                const cid = detail.cardID || (detail.card && detail.card.cardID);        
+                if (!cid) {        
+                    return legacy || "";        
+                }        
+                if (store.data.cards[cid]) {        
+                    return cid;        
+                }        
+                try {        
+                    const deckID = await resolveDeckID();        
+                    if (!deckID) {        
+                        return "";        
+                    }        
+                    const blocks = await deckBlocks(deckID);        
+                    const hit = blocks.find((b) => b && b.riffCardID === cid);        
+                    return (hit && hit.id) || "";        
+                } catch (e) {        
+                    return "";        
+                }        
+            };        
+                
+            /**        
+             * 评分事件处理器（3.8.x click-flashcard-action / 3.9.0 flashcard-review-rating-submitted）。        
+             * 任何一次评分（again/hard/good/easy）都攒一次浇水次数，同时按掌握度调本阶段门槛；        
+             * 翻面 / 跳过（eventRatingOf 返回 null）不碰这棵树。        
+             * 真正的浇水由 useWater() 在用户点按钮时执行。快照只刷新 fc 展示数据。        
+             */        
+            const handleEvent = (detail) => {        
+                if (!isOn() || !detail) {        
+                    return Promise.resolve(null);        
+                }        
+                const rating = eventRatingOf(detail);        
+                if (!rating) {        
+                    return Promise.resolve(null);        
+                }        
+                return blockOfEvent(detail).then((id) => {        
+                    if (!id || !store.data.cards[id]) {        
+                        return null;        
+                    }        
+                    return bankFor(id, rating);        
+                }).catch((e) => {        
+                    showMessage("闪卡联动失败：" + e.message, 6000, "error");        
+                    return null;        
+                });        
+            };        
+                
+            /** 攒一次次数 + 调门槛，写回并重绘；抽出来给两代事件共用。 */        
+            const bankFor = (id, rating) => {        
+                const now = Date.now();        
+                return syncOne(id, now).then((fresh) => {        
+                    if (!fresh) {        
+                        return null;        
+                    }        
+                    /* 攒次数 + 调门槛，当日额度由 growth 把关；不记账本（浇水时才记）、不播动画。 */        
+                    const outcome = bankWater(fresh, rating, day(), now);        
+                    store.data.cards[id] = outcome.card;        
+                    /* 只重绘（更新次数 / 门槛显示）；攒次数不播动画，浇水动作才是动画触发点。 */        
+                    callPanel("onProjection");        
+                    return store.save().then(() => ({        
+                        action: null,        
+                        rating,        
+                        banked: outcome.counted,        
+                        thirst: outcome.thirst,        
+                        waterNeed: outcome.waterNeed,        
+                        reason: outcome.reason,        
+                        card: outcome.card,        
+                    }));        
+                });        
+            };        
+                
+            /**        
+             * 次数浇水（按钮二）：消耗一次 bank → water +1 → 可能升级，播洒水壶动画、记账本。        
+             * 次数没有上限，攒几次就能连浇几次；返回 null 表示未接入闪卡。        
+             * @param {string} id 词卡 ID        
+             * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。        
+             */        
+            const useWaterFor = (id, opts) => {        
+                if (!isOn()) {        
+                    return null;        
+                }        
+                const card = store.data.cards[id];        
+                if (!card) {        
+                    return null;        
+                }        
+                const outcome = useWater(card, day(), Date.now());        
+                if (!outcome.counted) {        
+                    return {action: null, counted: false, reason: outcome.reason, card: outcome.card};        
+                }        
+                store.data.cards[id] = outcome.card;        
+                addLedger("water");        
+                if (!opts || !opts.quiet) {        
+                    /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。 */        
+                    callPanel("onProjection");        
+                    callPanel("flashFx", "water");        
+                }        
+                store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));        
+                return {        
+                    action: "water",        
+                    counted: true,        
+                    leveled: outcome.leveled,        
+                    reason: outcome.reason,        
+                    card: outcome.card,        
+                };        
+            };        
+                
+            /**        
+             * 答题浇水（按钮一）：词林内置出题，答对立刻 water +1（每天最多 3 次），答错不浇、不占名额。        
+             * @param {string} id 词卡 ID        
+             * @param {boolean} correct 是否答对        
+             * @param {{quiet?: boolean}} opts quiet=true 时不通知面板（调用方自己重绘 + 播动画）。        
+             */        
+            const quizWaterFor = (id, correct, opts) => {        
+                if (!isOn()) {        
+                    return null;        
+                }        
+                const card = store.data.cards[id];        
+                if (!card) {        
+                    return null;        
+                }        
+                const now = Date.now();        
+                /* 答错只 touch 停枯；答对走 quizWater（含每天 3 次上限）。 */        
+                const outcome = quizWater(card, correct, day(), now);        
+                store.data.cards[id] = outcome.card;        
+                let action = null;        
+                if (outcome.counted) {        
+                    action = "water";        
+                    addLedger("water");        
+                }        
+                if (!opts || !opts.quiet) {        
+                    callPanel("onProjection");        
+                    if (action) {        
+                        callPanel("flashFx", action);        
+                    }        
+                }        
+                store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));        
+                return {        
+                    action,        
+                    counted: outcome.counted,        
+                    leveled: outcome.leveled,        
+                    reason: outcome.reason,        
+                    card: outcome.card,        
+                };        
+            };        
+                
+            /**        
+             * 施肥（施肥按钮）：消耗一次 fertBank（闪卡评分攒的施肥次数）→ fert +1。        
+             * 浇水满门槛才解锁；次数无上限。与答题无关，故不需要 correct 参数。        
+             * @param {string} id 词卡 ID        
+             * @param {{quiet?: boolean}} opts        
+             */        
+            const useFertFor = (id, opts) => {        
+                if (!isOn()) {        
+                    return null;        
+                }        
+                const card = store.data.cards[id];        
+                if (!card) {        
+                    return null;        
+                }        
+                const outcome = applyFert(card, day(), Date.now());        
+                if (!outcome.counted) {        
+                    return {action: null, counted: false, reason: outcome.reason, card: outcome.card};        
+                }        
+                store.data.cards[id] = outcome.card;        
+                addLedger("fert");        
+                if (!opts || !opts.quiet) {        
+                    callPanel("onProjection");        
+                    callPanel("flashFx", "fert");        
+                }        
+                store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));        
+                return {        
+                    action: "fert",        
+                    counted: true,        
+                    leveled: outcome.leveled,        
+                    reason: outcome.reason,        
+                    card: outcome.card,        
+                };        
+            };        
+                
+            /* ---------- 钉卡：从单词树直接复习「这棵树对应的卡」 ---------- */        
+                
+            /** 待钉的卡（点完按钮到页签渲染之间有效）；takePin() 一次性取走。 */        
+            let pin = null;        
+            /** 自测拦截：{cardID, expiresAt}，命中一次即失效。 */        
+            let selfTest = null;        
+            let origFetch = null;        
+            const g = typeof window !== "undefined" ? window : (typeof globalThis !== "undefined" ? globalThis : null);        
+                
+            /** 假的成功响应：让原生界面以为评分已落库，从而翻到下一张并照常广播事件。 */        
+            const fakeOK = () => {        
+                const body = {code: 0, msg: "", data: null};        
+                return {        
+                    ok: true,        
+                    status: 200,        
+                    statusText: "OK",        
+                    headers: {get: (k) => (String(k).toLowerCase() === "content-type" ? "application/json" : null)},        
+                    json: () => Promise.resolve(body),        
+                    text: () => Promise.resolve(JSON.stringify(body)),        
+                };        
+            };        
+                
+            /**        
+             * 只拦一张卡：没到期的卡被钉进队列后，这次评分**不写回闪卡**（不改 FSRS 调度、        
+             * 不动复习队列），只让词林自己记账（攒浇水次数 / 调需水量）。        
+             * 其余请求一律原样透传。        
+             */        
+            const installGuard = () => {        
+                if (!g || typeof g.fetch !== "function" || origFetch) {        
+                    return;        
+                }        
+                origFetch = g.fetch;        
+                g.fetch = function (input, init) {        
+                    const armed = selfTest;        
+                    if (armed && Date.now() <= armed.expiresAt) {        
+                        const url = typeof input === "string" ? input : ((input && (input.url || input.href)) || "");        
+                        if (url.indexOf(REVIEW_URL) >= 0 && init && typeof init.body === "string") {        
+                            let body = null;        
+                            try {        
+                                body = JSON.parse(init.body);        
+                            } catch (e) {        
+                                body = null;        
+                            }        
+                            if (body && body.cardID === armed.cardID) {        
+                                selfTest = null;        
+                                return Promise.resolve(fakeOK());        
+                            }        
+                        }        
+                    }        
+                    return origFetch.apply(this, arguments);        
+                };        
+            };        
+                
+            /** 武装自测拦截：这一张卡的评分请求本地短路。 */        
+            const armSelfTest = (cardID) => {        
+                if (!cardID) {        
+                    return false;        
+                }        
+                installGuard();        
+                selfTest = {cardID, expiresAt: Date.now() + PIN_TTL_MS * 2};        
+                return true;        
+            };        
+                
+            /** 取走待钉的卡（一次性；过期作废，避免误钉到别的复习会话）。 */        
+            const takePin = () => {        
+                const p = pin;        
+                pin = null;        
+                if (!p || Date.now() > p.expiresAt) {        
+                    return null;        
+                }        
+                return p;        
+            };        
+                
+            /** 还有没有等着被钉的卡（不消费）；判断页签是否需要主动刷新。 */        
+            const hasPin = () => !!(pin && Date.now() <= pin.expiresAt);        
+                
+            /** 按卡包分页找某个块的卡（拿 riffCardID）。 */        
+            const deckCard = async (deckID, blockID) => findDeckCard(await deckBlocks(deckID, blockID), blockID);        
+                
+            /**        
+             * 从单词树直接复习这张卡。两条路径：        
+             *        
+             * · **3.9.0 V2（强化复习）**：`openTab({card: {reviewMode: "reinforcement", cardIDs: [cardID]}})`。        
+             *   内核 `StartStudySession` 用 cardIDs 构造 `cardID in [...]` 查询，队列就这一张卡；        
+             *   reinforcement 跳过 `limitStudyQueueByPreset`（今天的排期预设额度），前端还会带        
+             *   `reinforcementLimit: 500` 覆盖新旧卡限额；`ReviewCard` 在强化模式下**不改正常调度**        
+             *   （只记练习事件）—— 正好就是「只学这一个词、不打乱闪卡计划、不受额度拦截」。        
+             *   不需要 updateCards / pin / 自测拦截。        
+             * · **3.8.x（钉卡）**：记下 pin → 打开卡包页签 → updateCards 把目标卡顶到队首。        
+             *        
+             * @returns {Promise<{ok: boolean, reason?: string, cardID?: string, deckID?: string, mode?: string}>}        
+             */        
+            const reviewCard = async (id) => {        
+                if (!isOn()) {        
+                    return {ok: false, reason: "off"};        
+                }        
+                if (!store.data.cards[id]) {        
+                    return {ok: false, reason: "missing"};        
+                }        
+                if (typeof ctx.openTab !== "function") {        
+                    return {ok: false, reason: "noopen"};        
+                }        
+                try {        
+                    await ensureBound({notify: false});        
+                    const deckID = await resolveDeckID();        
+                    if (!deckID) {        
+                        return {ok: false, reason: "deck"};        
+                    }        
+                    let info = await deckCard(deckID, id);        
+                    if (!info) {        
+                        /* boundIds 说制过卡、但卡包里找不到（卡被删 / 卡包重建）→ 补制一次再找。        
+                           addRiffCards 在内核里是幂等的：一个块在一个卡包里只能有一张卡。 */        
+                        await api.addRiffCards(deckID, [id]);        
+                        info = await deckCard(deckID, id);        
+                    }        
+                    if (!info) {        
+                        return {ok: false, reason: "nocard"};        
+                    }        
+                    const deckName = cfg().deckName;        
+                    if (await isV2()) {        
+                        /* 强化会话仍受卡片状态过滤，而 openTab 不透传 include 开关。        
+                           先按内核同款口径预检，取不到就别开空会话（否则用户只看到        
+                           「当前学习范围内暂无可复习卡片」，不知道这张卡被埋了/暂停了）。 */        
+                        const eligible = await reviewEligibility(info.cardID);        
+                        if (eligible === "inactive" || eligible === "none") {        
+                            return {ok: false, reason: eligible, cardID: info.cardID, deckID};        
+                        }        
+                        ctx.openTab({        
+                            card: {        
+                                type: "all",        
+                                id: deckID,        
+                                title: deckName,        
+                                reviewMode: "reinforcement",        
+                                cardIDs: [info.cardID],        
+                            },        
+                        });        
+                        return {ok: true, mode: "reinforcement", cardID: info.cardID, deckID};        
+                    }        
+                    pin = {        
+                        cardID: info.cardID,        
+                        blockID: id,        
+                        deckID,        
+                        card: buildPinCard(deckID, info),        
+                        expiresAt: Date.now() + PIN_TTL_MS,        
+                    };        
+                    ctx.openTab({card: {type: "all", id: deckID, title: deckName}});        
+                    return {ok: true, mode: "pin", cardID: info.cardID, deckID};        
+                } catch (e) {        
+                    pin = null;        
+                    showMessage("打开闪卡复习失败：" + e.message, 6000, "error");        
+                    return {ok: false, reason: "error", message: e.message};        
+                }        
+            };        
+                
+            /**        
+             * 预检：这张 V2 卡此刻能不能被「强化复习」会话取到。        
+             *        
+             * 内核的强化会话（`StartStudySession`，kernel/flashcard/session.go）跳过每日额度与到期限制，        
+             * 但仍按卡片状态过滤：暂停 / 埋藏 / 搁置 / editLater / 未解决冲突的卡都被挡在队列外。        
+             * 而插件 openTab 不透传 includeSuspended / includeBuried / includePaused，于是这张卡一旦        
+             * 处于这些状态，强化会话队列就是空的 —— 前端显示「当前学习范围内暂无可复习卡片」。        
+             *        
+             * 所以照抄内核 `flashcardV2ReinforcementAvailability`（app/src/card/flashcardV2ReinforceScope.ts）        
+             * 的判定口径：先按正常状态查一次，取不到再放开状态查一次。        
+             *   · "available" → 能取到，照常开会话；        
+             *   · "inactive"  → 卡在，但被暂停/埋藏/搁置，需要用户先在闪卡管理里恢复；        
+             *   · "none"      → 卡根本取不到（editLater / 冲突 / 生成中），同样给明确提示。        
+             *        
+             * 接口不存在 / 报错（老内核、查询语法漂移）时一律返回 "unknown" —— 放行原行为，        
+             * 宁可偶尔开空会话，也不能因为预检失败就挡住正常复习。        
+             */        
+            const reviewEligibility = async (cardID) => {        
+                if (!cardID || typeof api.queryFlashcards !== "function") {        
+                    return "unknown";        
+                }        
+                /* 与内核同款查询：editLater == false 且 cardID in [这一张]。 */        
+                const query = {        
+                    version: 1,        
+                    root: {operator: "and", children: [        
+                        {operator: "predicate", field: "editLater", comparator: "equal", value: false},        
+                        {operator: "predicate", field: "cardID", comparator: "in", value: [cardID]},        
+                    ]},        
+                };        
+                const hasCards = async (includeInactive) => {        
+                    const data = await api.queryFlashcards(query, {        
+                        now: Date.now(),        
+                        limit: 1,        
+                        includeBuried: includeInactive,        
+                        includeSuspended: includeInactive,        
+                        includePaused: includeInactive,        
+                    });        
+                    return !!(data && Array.isArray(data.cards) && data.cards.length > 0);        
+                };        
+                try {        
+                    if (await hasCards(false)) {        
+                        return "available";        
+                    }        
+                    if (await hasCards(true)) {        
+                        return "inactive";        
+                    }        
+                    return "none";        
+                } catch (e) {        
+                    return "unknown";        
+                }        
+            };        
+                
+            /** 打开词林卡包的原生复习（不钉卡，按到期队列复习）。 */        
+            const openDeck = () => {        
+                if (!isOn() || typeof ctx.openTab !== "function") {        
+                    return false;        
+                }        
+                const deckID = cfg().deckID;        
+                if (!deckID) {        
+                    return false;        
+                }        
+                ctx.openTab({card: {type: "all", id: deckID, title: cfg().deckName}});        
+                return true;        
+            };        
+                
+            /** 卸载时还原：把 fetch 还回去、清掉钉卡与自测状态。 */        
+            const destroy = () => {        
+                if (origFetch && g) {        
+                    g.fetch = origFetch;        
+                    origFetch = null;        
+                }        
+                selfTest = null;        
+                pin = null;        
+            };        
+                
+            return {        
+                isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent,        
+                quizWater: quizWaterFor, useWater: useWaterFor, useFert: useFertFor,        
+                addLedger, cardIds,        
+                reviewCard, openDeck, reviewEligibility, takePin, hasPin, armSelfTest, destroy,        
+            };        
+        };        
+                
         module.exports = {createSync, DOC_ID_RE};
     };
 
     /* ==================== src/watch.js ==================== */
     __mods["watch.js"] = function (module, exports, require) {
-        /**        
-         * 监听园里词卡文档的新增 / 修改 / 删除。        
-         *        
-         * 只做三件事：        
-         *   1. 从 ws-main 里挑出内核广播的相关事件，归一化成 {kind, id, ids, path, box}；        
-         *   2. 判断事件跟不跟 —— 新建按园目录 + 笔记本过滤，修改 / 删除按「已种下的卡片 ID」过滤；        
-         *   3. 把短时间内的多个事件攒成一次回调（建文档 → 写卡片、连续打字都有先后，太早扫会被半成品误导）。        
-         *        
-         * 这里不扫、不写 store、不碰 DOM —— 真正的「后台重扫 → 提示 → 点确认才生效」在 panel。        
-         * 纯模块：事件总线、定时器都能从外面注入，Node 里直接测。        
-         */        
-                
-        /** 内核广播命令 → 事件类别。见 kernel/model/push_reload.go、util/websocket.go、model/file.go。 */        
-        const EVENT_KINDS = {        
-            create: "create", createdailynote: "create", li2doc: "create",        
-            savedoc: "change", rename: "change",        
-            removeDoc: "delete",        
-        };        
-        const CREATE_CMDS = ["create", "createdailynote", "li2doc"];        
-        const CHANGE_CMDS = ["savedoc", "rename"];        
-        const DELETE_CMDS = ["removeDoc"];        
-                
-        /** 建完文档到卡片内容落库之间留的缓冲时间。 */        
-        const DEFAULT_DELAY = 1200;        
-                
-        /**        
-         * 路径是否落在园内。园根用思源的 ID 路径（/文档ID），"/" 表示整本笔记本。        
-         * 用「同路径或子路径」判断，不做包含匹配 —— 别把 /英语/单词2 也算进 /英语/单词。        
-         */        
-        const inGarden = (root, path) => {        
-            const p = String(path || "");        
-            if (!p) {        
-                return false;        
-            }        
-            const r = String(root || "/");        
-            if (r === "/" || r === "") {        
-                return true;        
-            }        
-            const base = r.replace(/\/+$/, "");        
-            return p === base || p.startsWith(base + "/");        
-        };        
-                
-        /** 思源的文档路径末段就是文档 ID（xxx.sy），内核的 create 广播里没带 id 时从这里取。 */        
-        const idFromPath = (path) => {        
-            const parts = String(path || "").split("/").filter(Boolean);        
-            return (parts[parts.length - 1] || "").replace(/\.sy$/i, "");        
-        };        
-                
-        /** box 字段可能是对象（create / rename）也可能是纯 ID 字符串。 */        
-        const boxIdOf = (box) => String((box && typeof box === "object" ? box.id : box) || "");        
-                
-        /**        
-         * 一条 ws-main 事件归一化成 {kind, id, ids, path, box}；跟词卡无关的返回 null。        
-         */        
-        const createInfo = (detail) => {        
-            const d = detail || {};        
-            const kind = EVENT_KINDS[d.cmd];        
-            if (!kind) {        
-                return null;        
-            }        
-            const data = d.data || {};        
-                
-            if (kind === "create") {        
-                if (data.listDocTree === false) {        
-                    return null;      // 隐藏文档不是词卡        
-                }        
-                const box = boxIdOf(data.box);        
-                const path = String(data.path || "");        
-                if (!box || !path) {        
-                    return null;        
-                }        
-                const id = String(data.id || idFromPath(path));        
-                return {kind, id, ids: [id], path, box};        
-            }        
-                
-            if (kind === "change") {        
-                /* savedoc：{rootID}；rename：{id, box, path, title}。都不带园路径，        
-                   所以由调用方按「已种下的卡片 ID」过滤。 */        
-                const id = String(d.cmd === "rename" ? data.id : data.rootID || "");        
-                if (!id) {        
-                    return null;        
-                }        
-                return {        
-                    kind, id, ids: [id],        
-                    path: String(data.path || ""),        
-                    box: boxIdOf(data.box),        
-                };        
-            }        
-                
-            /* removeDoc：{ids: [...]}。删除事件没有路径与笔记本，只能按卡片 ID 过滤。 */        
-            const ids = Array.isArray(data.ids) ? data.ids.map(String).filter(Boolean) : [];        
-            if (!ids.length) {        
-                return null;        
-            }        
-            return {kind, id: ids[0], ids, path: "", box: ""};        
-        };        
-                
-        /**        
-         * @param ctx {{        
-         *   eventBus: Object,                  // 思源插件的 eventBus，需有 on/off        
-         *   garden: Function|Object,           // 当前园 {notebook, path}；函数则每次事件都读最新的        
-         *   cardIds: Function|Array|Object,    // 已种下的卡片 ID；修改 / 删除事件靠它过滤        
-         *   onNew: Function,                   // flush 时回调，参数是本次攒下的事件数组        
-         *   delay?: number, setTimeout?: Function, clearTimeout?: Function        
-         * }}        
-         */        
-        const createWatcher = (ctx) => {        
-            const eventBus = ctx.eventBus;        
-            const delay = typeof ctx.delay === "number" ? ctx.delay : DEFAULT_DELAY;        
-            const setTimer = ctx.setTimeout || ((fn, ms) => setTimeout(fn, ms));        
-            const clearTimer = ctx.clearTimeout || ((id) => clearTimeout(id));        
-            const gardenOf = () => (typeof ctx.garden === "function" ? ctx.garden() : ctx.garden);        
-            const cardIdsOf = () => {        
-                const v = typeof ctx.cardIds === "function" ? ctx.cardIds() : ctx.cardIds;        
-                if (!v) {        
-                    return null;        
-                }        
-                if (Array.isArray(v)) {        
-                    return new Set(v.map(String));        
-                }        
-                if (v instanceof Set) {        
-                    return new Set(Array.from(v, String));        
-                }        
-                if (typeof v === "object") {        
-                    return new Set(Object.keys(v));        
-                }        
-                return null;        
-            };        
-                
-            let queued = [];        
-            let timer = null;        
-            let stopped = false;        
-                
-            const flush = () => {        
-                if (stopped || !queued.length) {        
-                    return;        
-                }        
-                const batch = queued;        
-                queued = [];        
-                timer = null;        
-                return ctx.onNew(batch);        
-            };        
-                
-            const arm = () => {        
-                if (timer) {        
-                    clearTimer(timer);        
-                }        
-                timer = setTimer(flush, delay);        
-            };        
-                
-            const handler = (event) => {        
-                if (stopped) {        
-                    return;        
-                }        
-                const info = createInfo(event && event.detail);        
-                if (!info) {        
-                    return;        
-                }        
-                if (info.kind === "create") {        
-                    const g = gardenOf();        
-                    if (!g || !g.notebook || String(g.notebook) !== info.box) {        
-                        return;        
-                    }        
-                    if (!inGarden(g.path, info.path)) {        
-                        return;        
-                    }        
-                } else {        
-                    /* 改 / 删事件没有可靠的路径信息：只认已经种下的卡片。        
-                       这样别的文件怎么改都不会惊动这片林子。 */        
-                    const known = cardIdsOf();        
-                    if (!known || !info.ids.some((id) => known.has(id))) {        
-                        return;        
-                    }        
-                }        
-                queued.push(info);        
-                arm();        
-            };        
-                
-            eventBus.on("ws-main", handler);        
-            return {        
-                handler,        
-                flush,        
-                /** 供测试与状态显示：还没 flush 的事件。 */        
-                pending: () => queued.slice(),        
-                destroy: () => {        
-                    stopped = true;        
-                    if (timer) {        
-                        clearTimer(timer);        
-                        timer = null;        
-                    }        
-                    queued = [];        
-                    if (eventBus && typeof eventBus.off === "function") {        
-                        eventBus.off("ws-main", handler);        
-                    }        
-                },        
-            };        
-        };        
-                
-        module.exports = {        
-            EVENT_KINDS, CREATE_CMDS, CHANGE_CMDS, DELETE_CMDS, DEFAULT_DELAY,        
-            inGarden, idFromPath, boxIdOf, createInfo, createWatcher,        
+        /**
+         * 监听园里词卡文档的新增 / 修改 / 删除。
+         *
+         * 只做三件事：
+         *   1. 从 ws-main 里挑出内核广播的相关事件，归一化成 {kind, id, ids, path, box}；
+         *   2. 判断事件跟不跟 —— 新建按园目录 + 笔记本过滤，修改 / 删除按「已种下的卡片 ID」过滤；
+         *   3. 把短时间内的多个事件攒成一次回调（建文档 → 写卡片、连续打字都有先后，太早扫会被半成品误导）。
+         *
+         * 这里不扫、不写 store、不碰 DOM —— 真正的「后台重扫 → 提示 → 点确认才生效」在 panel。
+         * 纯模块：事件总线、定时器都能从外面注入，Node 里直接测。
+         */
+        
+        /** 内核广播命令 → 事件类别。见 kernel/model/push_reload.go、util/websocket.go、model/file.go。 */
+        const EVENT_KINDS = {
+            create: "create", createdailynote: "create", li2doc: "create",
+            savedoc: "change", rename: "change",
+            removeDoc: "delete",
+        };
+        const CREATE_CMDS = ["create", "createdailynote", "li2doc"];
+        const CHANGE_CMDS = ["savedoc", "rename"];
+        const DELETE_CMDS = ["removeDoc"];
+        
+        /** 建完文档到卡片内容落库之间留的缓冲时间。 */
+        const DEFAULT_DELAY = 1200;
+        
+        /**
+         * 路径是否落在园内。园根用思源的 ID 路径（/文档ID），"/" 表示整本笔记本。
+         * 用「同路径或子路径」判断，不做包含匹配 —— 别把 /英语/单词2 也算进 /英语/单词。
+         */
+        const inGarden = (root, path) => {
+            const p = String(path || "");
+            if (!p) {
+                return false;
+            }
+            const r = String(root || "/");
+            if (r === "/" || r === "") {
+                return true;
+            }
+            const base = r.replace(/\/+$/, "");
+            return p === base || p.startsWith(base + "/");
+        };
+        
+        /** 思源的文档路径末段就是文档 ID（xxx.sy），内核的 create 广播里没带 id 时从这里取。 */
+        const idFromPath = (path) => {
+            const parts = String(path || "").split("/").filter(Boolean);
+            return (parts[parts.length - 1] || "").replace(/\.sy$/i, "");
+        };
+        
+        /** box 字段可能是对象（create / rename）也可能是纯 ID 字符串。 */
+        const boxIdOf = (box) => String((box && typeof box === "object" ? box.id : box) || "");
+        
+        /**
+         * 一条 ws-main 事件归一化成 {kind, id, ids, path, box}；跟词卡无关的返回 null。
+         */
+        const createInfo = (detail) => {
+            const d = detail || {};
+            const kind = EVENT_KINDS[d.cmd];
+            if (!kind) {
+                return null;
+            }
+            const data = d.data || {};
+        
+            if (kind === "create") {
+                if (data.listDocTree === false) {
+                    return null;      // 隐藏文档不是词卡
+                }
+                const box = boxIdOf(data.box);
+                const path = String(data.path || "");
+                if (!box || !path) {
+                    return null;
+                }
+                const id = String(data.id || idFromPath(path));
+                return {kind, id, ids: [id], path, box};
+            }
+        
+            if (kind === "change") {
+                /* savedoc：{rootID}；rename：{id, box, path, title}。都不带园路径，
+                   所以由调用方按「已种下的卡片 ID」过滤。 */
+                const id = String(d.cmd === "rename" ? data.id : data.rootID || "");
+                if (!id) {
+                    return null;
+                }
+                return {
+                    kind, id, ids: [id],
+                    path: String(data.path || ""),
+                    box: boxIdOf(data.box),
+                };
+            }
+        
+            /* removeDoc：{ids: [...]}。删除事件没有路径与笔记本，只能按卡片 ID 过滤。 */
+            const ids = Array.isArray(data.ids) ? data.ids.map(String).filter(Boolean) : [];
+            if (!ids.length) {
+                return null;
+            }
+            return {kind, id: ids[0], ids, path: "", box: ""};
+        };
+        
+        /**
+         * @param ctx {{
+         *   eventBus: Object,                  // 思源插件的 eventBus，需有 on/off
+         *   garden: Function|Object,           // 当前园 {notebook, path}；函数则每次事件都读最新的
+         *   cardIds: Function|Array|Object,    // 已种下的卡片 ID；修改 / 删除事件靠它过滤
+         *   onNew: Function,                   // flush 时回调，参数是本次攒下的事件数组
+         *   delay?: number, setTimeout?: Function, clearTimeout?: Function
+         * }}
+         */
+        const createWatcher = (ctx) => {
+            const eventBus = ctx.eventBus;
+            const delay = typeof ctx.delay === "number" ? ctx.delay : DEFAULT_DELAY;
+            const setTimer = ctx.setTimeout || ((fn, ms) => setTimeout(fn, ms));
+            const clearTimer = ctx.clearTimeout || ((id) => clearTimeout(id));
+            const gardenOf = () => (typeof ctx.garden === "function" ? ctx.garden() : ctx.garden);
+            const cardIdsOf = () => {
+                const v = typeof ctx.cardIds === "function" ? ctx.cardIds() : ctx.cardIds;
+                if (!v) {
+                    return null;
+                }
+                if (Array.isArray(v)) {
+                    return new Set(v.map(String));
+                }
+                if (v instanceof Set) {
+                    return new Set(Array.from(v, String));
+                }
+                if (typeof v === "object") {
+                    return new Set(Object.keys(v));
+                }
+                return null;
+            };
+        
+            let queued = [];
+            let timer = null;
+            let stopped = false;
+        
+            const flush = () => {
+                if (stopped || !queued.length) {
+                    return;
+                }
+                const batch = queued;
+                queued = [];
+                timer = null;
+                return ctx.onNew(batch);
+            };
+        
+            const arm = () => {
+                if (timer) {
+                    clearTimer(timer);
+                }
+                timer = setTimer(flush, delay);
+            };
+        
+            const handler = (event) => {
+                if (stopped) {
+                    return;
+                }
+                const info = createInfo(event && event.detail);
+                if (!info) {
+                    return;
+                }
+                if (info.kind === "create") {
+                    const g = gardenOf();
+                    if (!g || !g.notebook || String(g.notebook) !== info.box) {
+                        return;
+                    }
+                    if (!inGarden(g.path, info.path)) {
+                        return;
+                    }
+                } else {
+                    /* 改 / 删事件没有可靠的路径信息：只认已经种下的卡片。
+                       这样别的文件怎么改都不会惊动这片林子。 */
+                    const known = cardIdsOf();
+                    if (!known || !info.ids.some((id) => known.has(id))) {
+                        return;
+                    }
+                }
+                queued.push(info);
+                arm();
+            };
+        
+            eventBus.on("ws-main", handler);
+            return {
+                handler,
+                flush,
+                /** 供测试与状态显示：还没 flush 的事件。 */
+                pending: () => queued.slice(),
+                destroy: () => {
+                    stopped = true;
+                    if (timer) {
+                        clearTimer(timer);
+                        timer = null;
+                    }
+                    queued = [];
+                    if (eventBus && typeof eventBus.off === "function") {
+                        eventBus.off("ws-main", handler);
+                    }
+                },
+            };
+        };
+        
+        module.exports = {
+            EVENT_KINDS, CREATE_CMDS, CHANGE_CMDS, DELETE_CMDS, DEFAULT_DELAY,
+            inGarden, idFromPath, boxIdOf, createInfo, createWatcher,
         };
     };
 

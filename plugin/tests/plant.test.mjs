@@ -62,7 +62,7 @@ const scanned = (id, word, over) => Object.assign(emptyCard(word, id), {
 /** 一张「已经种下、复习过」的卡。 */
 const planted = (id, word, over) => Object.assign(emptyCard(word, id), {
     pos: "n", syl: 2, refs: 3, fam: "f1",
-    stage: "成材", leafTier: "dense", overdue: 0.4, pickedIdx: [0, 2],
+    stage: "大树", leafTier: "dense", overdue: 0.4, pickedIdx: [0, 2],
     text: {ipa: "/ˈwɜːd/", sense: ["n. 词"]},
 }, over || {});
 
@@ -90,7 +90,7 @@ check("重扫：形态覆盖，记忆保留", () => {
     eq(c.pos, "v", "词性用新的");
     eq(c.syl, 3, "音节用新的");
     eq(c.refs, 9, "引用用新的");
-    eq(c.stage, "成材", "阶段保留");
+    eq(c.stage, "大树", "阶段保留");
     eq(c.leafTier, "dense", "叶量保留");
     eq(c.overdue, 0.4, "逾期保留");
     eq(c.pickedIdx, [0, 2], "已摘果保留");
@@ -103,7 +103,7 @@ check("重扫：形态没变 → 记为未变", () => {
     const r = PL.mergeCards(prev, {[ID_A]: scanned(ID_A, "analyze")});
     eq(r.kept, [ID_A], "保留列表");
     eq(r.updated, [], "更新列表应为空");
-    eq(r.cards[ID_A].stage, "成材", "记忆仍在");
+    eq(r.cards[ID_A].stage, "大树", "记忆仍在");
 });
 
 check("园里删掉的卡随之移除，不留幽灵树", () => {

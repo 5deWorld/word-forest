@@ -91,4 +91,18 @@ module.exports = {
      * 3.8.x 没有这个接口，调用会失败 —— 调用方据此回退到旧的钉卡路径。
      */
     getFlashcardMigrationStatus: () => post("/api/flashcard/getMigrationStatus", {}),
+
+    /**
+     * 3.9.0 起：按查询表达式只读查闪卡（不开始复习、不改卡片状态）。
+     * → {cards: [搜索结果...], total?}
+     *
+     * 用途：「复习这张卡」前预检这张卡此刻能不能被强化会话取到。强化模式虽跳过每日额度，
+     * 但仍按 suspended / buried / paused / editLater / 冲突过滤；openTab 不透传 include 开关，
+     * 命中这些状态就会开出「当前学习范围内暂无可复习卡片」的空会话。内核自己在
+     * flashcardV2ReinforcementAvailability 里就是用这个接口 + 下面这套 query 判断可用性的。
+     */
+    queryFlashcards: (query, options) => post("/api/flashcard/queryCards", {
+        query,
+        options: options || {},
+    }),
 };

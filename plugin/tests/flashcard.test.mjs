@@ -59,10 +59,10 @@ check("没制卡 / 没复习过 → 发芽零叶，枯萎为 0", () => {
     eq(F.overdueOf(fc, LRMS + 365 * DAY), 0, "新卡不枯");
 });
 
-check("成功复习按间隔抬 S：10 天 → 小树 / dense", () => {
+check("成功复习按间隔抬 S：10 天 → 大树 / dense", () => {
     const fc = F.project(snap(10), null, LRMS);
     eq(fc.s, 10, "S");
-    eq(fc.stage, "小树", "阶段");
+    eq(fc.stage, "大树", "阶段");
     eq(fc.leafTier, "dense", "叶量");
 });
 
@@ -79,7 +79,7 @@ check("again 把 due 压到分钟级：S / 阶段 / 叶量全部保持，且立�
     });
     const fc = F.project(again, grown, now + 5 * 60000);
     eq(fc.s, 10, "S 不倒扣");
-    eq(fc.stage, "小树", "阶段不回退");
+    eq(fc.stage, "大树", "阶段不回退");
     eq(fc.leafTier, "dense", "叶量不掉档");
     eq(fc.lapses, 1, "lapses 只记录，不参与树状态");
     eq(F.overdueOf(fc, now + 5 * 60000), 0, "复习后停枯");
@@ -119,7 +119,7 @@ check("评分映射：1=again 2=hard 3=good 4=easy，翻面/跳过无动作", ()
 
 check("动作判定：again 无动作；hard 升档施肥，未升档浇水；good/easy 浇水", () => {
     const low = {stage: "幼苗", leafTier: "sparse"};
-    const high = {stage: "小树", leafTier: "dense"};
+    const high = {stage: "大树", leafTier: "dense"};
     eq(F.actionOf("again", high, low), null, "again 不播动画");
     eq(F.actionOf("hard", low, high), "fert", "hard 升档施肥");
     eq(F.actionOf("hard", low, low), "water", "hard 未升档按浇水");
@@ -141,7 +141,7 @@ check("applyToCard 让 fc 与 stage / leafTier / overdue 同步，且不改入�
     const card = {id: "b1", stage: "发芽", leafTier: "zero", overdue: 0};
     const fc = F.project(snap(10), null, LRMS);
     const next = F.applyToCard(card, fc, LRMS + 15 * DAY);
-    eq([next.stage, next.leafTier, next.overdue], ["小树", "dense", 0.5], "同步后的树状态");
+    eq([next.stage, next.leafTier, next.overdue], ["大树", "dense", 0.5], "同步后的树状态");
     eq([card.stage, card.leafTier, card.overdue], ["发芽", "zero", 0], "入参未被改动");
 });
 

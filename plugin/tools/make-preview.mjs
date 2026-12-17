@@ -32,10 +32,11 @@ const {emptyCard} = require(path.join(PLUGIN, "src", "cards.js"));
    真实词库目前全是幼苗，预览里用预设词表的形态参数铺出成长差异，
    展示「长成后是什么样」。词序与面板一致（A→Z 由 buildStand 内部排）。 */
 const stagePlan = [
-    {stage: "成材", leafTier: "full", n: 8},
-    {stage: "小树", leafTier: "normal", n: 10},
-    {stage: "幼苗", leafTier: "few", n: 12},
-    {stage: "发芽", leafTier: "zero", n: 14},
+    {stage: "成材", leafTier: "full", n: 6},
+    {stage: "大树", leafTier: "dense", n: 7},
+    {stage: "小树", leafTier: "normal", n: 8},
+    {stage: "幼苗", leafTier: "sparse", n: 10},
+    {stage: "发芽", leafTier: "zero", n: 13},
 ];
 const cards = [];
 let di = 0;
@@ -68,6 +69,7 @@ const stages = [
     {name: "发芽", growth: 0, leafAmount: 0},
     {name: "幼苗", growth: 0.22, leafAmount: 0.25},
     {name: "小树", growth: 0.5, leafAmount: 0.5},
+    {name: "大树", growth: 0.75, leafAmount: 0.75},
     {name: "成材", growth: 1, leafAmount: 1},
     {name: "逾期", growth: 0.8, leafAmount: 0.75, wither: 0.45},
 ];
@@ -120,7 +122,7 @@ const html = `<!DOCTYPE html>
   .card-h b { font-size: 16px; }
   .card-h span { font-size: 13px; color: #999; }
   .forest svg { display: block; width: 100%; height: auto; }
-  .stages { display: grid; grid-template-columns: repeat(5, 1fr); }
+  .stages { display: grid; grid-template-columns: repeat(6, 1fr); }
   .stage { text-align: center; padding: 10px 6px 16px; border-right: 1px solid #f0efe9; }
   .stage:last-child { border-right: 0; }
   .stage-art svg { display: block; width: 100%; height: auto; }
@@ -140,7 +142,7 @@ const html = `<!DOCTYPE html>
   </div>
 
   <div class="card">
-    <div class="card-h"><b>成长阶段</b><span>记忆强度决定树形与叶量 · 答对浇水推进，逾期落叶</span></div>
+    <div class="card-h"><b>成长阶段</b><span>浇水与施肥推进阶段 · 五阶段与五档叶量一一对应，逾期落叶</span></div>
     <div class="stages">${stageCards}</div>
   </div>
 

@@ -170,6 +170,25 @@ const itemsOf = (cards) => cards.map((card, i) => Object.assign({}, dimsOf(card)
 /** 复制一棵树（图元数组另起一份），免得改图元时污染缓存里那棵。 */
 const cloneTree = (t) => Object.assign({}, t, {prims: t.prims.slice()});
 
+/**
+ * 林分视图的落影尺寸。
+ *
+ * 阴影原先对所有阶段都用同一只椭圆（22 × 4.5）。发芽阶段只有种子 + 两片子叶，
+ * 植株可见宽度只有十几单位，按成树尺寸画阴影会比芽本身还宽；一片新种的林子里
+ * 每棵树又挨得很近，阴影便互相叠成一条黑带。
+ *
+ * 这里只收窄发芽阶段的阴影（×0.35，宽度约 15 单位，正好贴着芽的可见宽度），
+ * 幼苗及以上阶段保持原尺寸 —— 它们的树冠已经撑得起原来的落影。
+ */
+const SHADOW_RX = 22;
+const SHADOW_RY = 4.5;
+const SPROUT_SHADOW_K = 0.35;
+const shadowOf = (p) => {
+    const sprout = clamp(+p.growth, 0, 1) < 0.1;
+    const k = sprout ? SPROUT_SHADOW_K : 1;
+    return {k, rx: SHADOW_RX * k, ry: SHADOW_RY * k, sprout};
+};
+
 /** layoutForest 的最大缩放（与 core 一致）—— 自适应阈值要用它估「自然冠宽」。 */
 const MAX_SCALE = 1.7;
 
@@ -367,7 +386,13 @@ const buildStand = (cards, opt) => {
         const lod = (opt.lod !== false && it.scale * 100 < 80) ? "garden" : "detail";
         /* 缓存里的树是共享的：要么复制一份再改图元，要么按 LOD 重新生成 */
         const t = lod === "detail" ? cloneTree(it.t) : generateTree(Object.assign({}, it.p, {lod}));
-        t.prims.unshift({k: "shadow", z: 1, f: "rgba(0,0,0,0.10)", d: dstr(ellipse(0, 2, 22, 4.5))});
+        const shadow = shadowOf(it.p);
+        t.prims.unshift({
+            k: "shadow", z: 1, f: "rgba(0,0,0,0.10)",
+            d: dstr(ellipse(0, 2, shadow.rx, shadow.ry)),
+            /* rx / ry 只供测试与调试读取；渲染层只吃 d / f */
+            rx: shadow.rx, ry: shadow.ry, sprout: shadow.sprout,
+        });
         /* 空气透视由「颜色」承担：远排更亮更灰更冷，不用半透明（半透明会把树糊成一片） */
         const dp = L.R > 1 ? 1 - it.row / (L.R - 1) : 0;
         if (akF > 0) {

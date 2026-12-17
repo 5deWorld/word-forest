@@ -5,7 +5,7 @@
  *   · 自动制卡（接入必选）：种下后把未绑定的词卡做成闪卡，只写卡包与插件数据，不碰用户笔记；
  *   · 任何一次闪卡评分 = 攒一次浇水次数（不浇水、不播动画），并按掌握度调门槛
  *     （easy −1 / good 0 / hard +1 / again +2）；重试不扣进度，但树更渴、得更多复习；
- *     每卡每天最多攒 3 次、最多囤 9 次；一天可浇多次，每卡每天最多浇 3 次；
+ *     次数没有上限：攒几次就能连浇几次；
  *   · 用户点浇水 useWater = 消耗一次次数 → water +1、播动画、记账本（按次累计）；
  *   · 词林做题答对 = 施肥；浇水未满时施肥无效；
  *   · 树的阶段只由 grow 双轨决定，事件里的旧 reps 一律不信。
@@ -87,6 +87,8 @@ const setup = () => {
     let decks = [];
     let deckError = null;
     let autoAdd = true;
+    /* 3.9.0 预检：默认这张卡「可复习」；setEligibility 用来模拟暂停/埋藏/搁置或取不到。 */
+    let eligibility = "available";
     const api = {
         getRiffDecks: async () => {
             calls.push("decks");
@@ -137,6 +139,18 @@ const setup = () => {
         },
         setAutoAdd: (v) => {
             autoAdd = v;
+        },
+        /* 3.9.0 预检：queryFlashcards 按内核 flashcardV2ReinforcementAvailability 的口径调用两次。
+           "available" 两次都命中；"inactive" 只在放开状态时命中；"none" 两次都不命中。 */
+        queryFlashcards: async (query, options) => {
+            calls.push("querycards:" + JSON.stringify({query, options}));
+            const inactive = !!options.includeSuspended;
+            const hit = eligibility === "available"
+                || (eligibility === "inactive" && inactive);
+            return {cards: hit ? [{card: {id: "card1"}}] : []};
+        },
+        setEligibility: (v) => {
+            eligibility = v;
         },
         /* 3.8.x 没有这个接口：默认不提供；setV2 用来模拟 3.9.0 已激活 V2。 */
         setV2: (state) => {
@@ -276,59 +290,91 @@ await test("翻面 / 跳过不是评分：不攒次数、不调门槛、不重�
     assert(!fx.some((x) => x[0] === "render"), "不重绘");
 });
 
-await test("同一天可攒多次、连浇多次：每日攒 3 次 / 浇 3 次，账本按次累计", async () => {
-    const {store, sync, fx, setDay} = setup();
+await test("同一天可攒多次、连浇多次：次数无上限，账本按次累计", async () => {
+    const {store, sync, fx} = setup();
     await sync.bind({notify: false});
     fx.length = 0;
-    await sync.handleEvent({type: "3", card: {blockID: ID}});
-    await sync.handleEvent({type: "3", card: {blockID: ID}});
-    await sync.handleEvent({type: "3", card: {blockID: ID}});
-    eq([store.data.cards[ID].grow.bank, store.data.cards[ID].grow.bankToday], [3, 3], "同日攒 3 次");
-    const fourth = await sync.handleEvent({type: "3", card: {blockID: ID}});
-    eq([fourth.banked, fourth.reason], [false, "today"], "第 4 次被当日上限挡住");
-    setDay("2026-12-17");
-    await sync.handleEvent({type: "3", card: {blockID: ID}});
-    eq(store.data.cards[ID].grow.bank, 4, "隔天再攒一次");
-    /* 连浇 3 次：water +3，账本按有效动作记 3 次 */
-    sync.useWater(ID, {quiet: true});
-    sync.useWater(ID, {quiet: true});
-    sync.useWater(ID, {quiet: true});
-    eq(store.data.cards[ID].grow.water, 3, "连浇三次 water +3");
-    eq(store.data.ledger.water, 3, "账本按次累计");
-    eq(store.data.cards[ID].grow.waterToday, 3, "今日已浇 3 次");
+    for (let i = 0; i < 5; i++) {
+        await sync.handleEvent({type: "3", card: {blockID: ID}});
+    }
+    eq([store.data.cards[ID].grow.bank, store.data.cards[ID].grow.bankToday], [5, 5], "同日攒 5 次、无上限");
+    /* 连浇 5 次：water +5，账本按有效动作记 5 次 */
+    for (let i = 0; i < 5; i++) {
+        const r = sync.useWater(ID, {quiet: true});
+        assert(r.counted, "同日第 " + (i + 1) + " 次浇水应有效");
+    }
+    eq(store.data.cards[ID].grow.water, 5, "连浇五次 water +5");
+    eq(store.data.ledger.water, 5, "账本按次累计");
+    eq(store.data.cards[ID].grow.waterToday, 5, "今日已浇 5 次");
     const blocked = sync.useWater(ID, {quiet: true});
-    eq([blocked.counted, blocked.reason], [false, "today"], "当天浇满后不可再浇");
-    eq(store.data.ledger.water, 3, "被挡的动作不记账");
+    eq([blocked.counted, blocked.reason], [false, "empty"], "次数用完才挡住（empty，非 today）");
+    eq(store.data.ledger.water, 5, "被挡的动作不记账");
 });
 
-await test("词林做题施肥：浇水未满无效，满了才计数", async () => {
+await test("施肥 useFert：浇水未满无效，满了消耗一次施肥次数才计数", async () => {
     const {store, sync} = setup();
     await sync.bind({notify: false});
-    const blocked = sync.recordQuiz(ID, true, {quiet: true});
+    const blocked = sync.useFert(ID, {quiet: true});
     eq([blocked.counted, blocked.reason], [false, "need-water"], "浇水未满施肥无效");
-    /* 攒三次浇水次数（不同日，good 不改门槛），再连浇三次把 water 推到 3 */
+    /* 攒三次浇水次数（同时攒 3 次施肥次数），再连浇三次把 water 推到 3 */
     const g = require(join(here, "..", "src", "growth.js"));
     ["2026-12-16", "2026-12-17", "2026-12-18"].forEach((d) => {
         const c = store.data.cards[ID];
         store.data.cards[ID] = g.bankWater(c, "good", d, NOW).card;
     });
-    eq(store.data.cards[ID].grow.bank, 3, "攒了 3 次");
+    eq([store.data.cards[ID].grow.bank, store.data.cards[ID].grow.fertBank], [3, 3], "浇水次数 / 施肥次数各攒 3 次");
     sync.useWater(ID, {quiet: true});
     sync.useWater(ID, {quiet: true});
     sync.useWater(ID, {quiet: true});
     eq(store.data.cards[ID].grow.water, 3, "浇了 3 次");
-    const ok = sync.recordQuiz(ID, true, {quiet: true});
+    const ok = sync.useFert(ID, {quiet: true});
     eq([ok.counted, ok.leveled, ok.action], [true, true, "fert"], "施肥生效并升阶段");
     eq(store.data.cards[ID].stage, "幼苗", "升到幼苗");
     eq(store.data.ledger.fert, 1, "施肥账本 +1");
+    eq(store.data.cards[ID].grow.fertBank, 2, "施肥次数消耗 1 次");
 });
 
-await test("做题答错：不惩罚、只停枯，不施肥", async () => {
+await test("施肥次数不足：useFert 不施，提示 empty", async () => {
     const {store, sync} = setup();
     await sync.bind({notify: false});
-    const r = sync.recordQuiz(ID, false, {quiet: true});
-    eq([r.action, r.counted], [null, false], "答错无动作");
+    /* 直接把 water 顶到门槛、fertBank=0 */
+    const g = require(join(here, "..", "src", "growth.js"));
+    store.data.cards[ID] = g.applyToCard(store.data.cards[ID],
+        Object.assign(newGrow(), {water: 3}), NOW);
+    const r = sync.useFert(ID, {quiet: true});
+    eq([r.counted, r.reason], [false, "empty"], "浇水满了但没施肥次数，不施");
     eq(store.data.ledger.fert, 0, "不计施肥");
+});
+
+await test("答题浇水 quizWater：答对立刻 water+1、记账本，每天最多 3 次", async () => {
+    const {store, sync, fx} = setup();
+    await sync.bind({notify: false});
+    fx.length = 0;
+    const one = sync.quizWater(ID, true, {quiet: true});
+    eq([one.counted, one.action, one.card.grow.water, one.card.grow.bank],
+        [true, "water", 1, 0], "答对立刻浇水、不消耗 bank");
+    eq(store.data.ledger.water, 1, "账本 +1");
+    sync.quizWater(ID, true, {quiet: true});
+    sync.quizWater(ID, true, {quiet: true});
+    eq(store.data.cards[ID].grow.quizToday, 3, "当天答对 3 次");
+    const fourth = sync.quizWater(ID, true, {quiet: true});
+    eq([fourth.counted, fourth.reason, store.data.cards[ID].grow.water],
+        [false, "today", 3], "第 4 次被 3 次上限挡住");
+    eq(store.data.ledger.water, 3, "被挡的不记账");
+    /* 非 quiet：答对播浇水动画，答错只重绘不播动画 */
+    fx.length = 0;
+    const loudRight = sync.quizWater(ID, false, {});   // 当天已满，答对也被挡
+    eq([loudRight.counted, loudRight.action], [false, null], "当天已满，答对也无效");
+    eq(fx.filter((c) => c[0] === "fx").length, 0, "无效答题不播动画");
+});
+
+await test("答题答错：不浇水、不占名额、只停枯", async () => {
+    const {store, sync} = setup();
+    await sync.bind({notify: false});
+    const r = sync.quizWater(ID, false, {quiet: true});
+    eq([r.action, r.counted], [null, false], "答错无动作");
+    eq(store.data.ledger.water, 0, "不计浇水");
+    eq(store.data.cards[ID].grow.quizToday, 0, "答错不占 3 次名额");
     assert(store.data.cards[ID].grow.lastCare, "答错也算照料，停枯");
 });
 
@@ -541,6 +587,56 @@ await test("V2 active：reviewCard 开强化会话（cardIDs 只有这一张）�
     eq(sync.takePin(), null, "V2 不用 updateCards 钉卡");
     eq(sync.hasPin(), false, "不会触发页签补刷");
     assert(calls.includes("migration"), "探测过 V2 状态");
+    sync.destroy();
+});
+
+await test("V2 预检：卡被暂停/埋藏/搁置 → inactive，不开空会话，给出原因", async () => {
+    const {sync, api, calls} = setup();
+    api.setV2("Active");
+    api.setEligibility("inactive");
+    await sync.bind({notify: false});
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.reason], [false, "inactive"], "不打开空会话，返回可操作原因");
+    assert(!calls.some((c) => c.startsWith("openTab:")), "不应打开复习页签");
+    eq(calls.filter((c) => c.startsWith("querycards:")).length, 2, "先正常查、再放开状态查");
+    const strict = JSON.parse(calls.find((c) => c.startsWith("querycards:")).slice("querycards:".length));
+    eq(strict.options.includeSuspended, false, "第一次严格查，不含暂停卡");
+    eq(strict.query, {version: 1, root: {operator: "and", children: [
+        {operator: "predicate", field: "editLater", comparator: "equal", value: false},
+        {operator: "predicate", field: "cardID", comparator: "in", value: ["card1"]},
+    ]}}, "查询口径与内核一致：排除 editLater、只锁这一张卡");
+    sync.destroy();
+});
+
+await test("V2 预检：卡暂时取不到（稍后编辑/冲突/生成中）→ none，不开空会话", async () => {
+    const {sync, api, calls} = setup();
+    api.setV2("Active");
+    api.setEligibility("none");
+    await sync.bind({notify: false});
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.reason], [false, "none"], "返回 none");
+    assert(!calls.some((c) => c.startsWith("openTab:")), "不应打开复习页签");
+    sync.destroy();
+});
+
+await test("V2 预检：接口报错 → unknown 放行，照常开强化会话（不因预检失败挡住复习）", async () => {
+    const {sync, api, calls} = setup();
+    api.setV2("Active");
+    api.queryFlashcards = async () => { throw new Error("bad query"); };
+    await sync.bind({notify: false});
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.mode], [true, "reinforcement"], "预检失败仍放行");
+    assert(calls.some((c) => c.startsWith("openTab:")), "照常打开复习页签");
+    sync.destroy();
+});
+
+await test("reviewEligibility：接口不存在返回 unknown（3.8.x 老内核）", async () => {
+    const {sync, api} = setup();
+    delete api.queryFlashcards;
+    eq(await sync.reviewEligibility("card1"), "unknown", "无接口时放行");
     sync.destroy();
 });
 

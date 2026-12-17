@@ -112,7 +112,7 @@ check("模糊：S 涨得慢（1 → 2）", () => {
 
 check("答错：S 回落、掉叶、明天再来，不扣别的", () => {
     const c = withSrs(card("lapse"), {s: 7, reps: 3, last: "2026-12-01", due: "2026-12-08"});
-    c.stage = "小树";
+    c.stage = "大树";
     c.leafTier = "dense";
     const out = srs.applyReview(c, srs.RATE.LOST, T0);
     assert(out.effective, "到期复习应有效");
@@ -120,7 +120,7 @@ check("答错：S 回落、掉叶、明天再来，不扣别的", () => {
     eq(out.srs.lapses, 1, "记一次答错");
     eq(out.srs.reps, 3, "成功次数不变");
     eq(out.srs.due, "2026-12-11", "明天再来");
-    eq(out.card.stage, "幼苗", "阶段应退回");
+    eq(out.card.stage, "小树", "阶段应退回");
     eq(out.card.leafTier, "normal", "叶量应掉档");
     eq(out.effects.direction, "down", "答错应算掉叶");
 });
@@ -155,7 +155,7 @@ check("到期那天再复习：有效", () => {
     const out = srs.applyReview(c, srs.RATE.GOOD, T0);
     assert(out.effective, "到期应有效");
     eq(out.srs.s, 7, "S 3 → 7");
-    eq(out.card.stage, "小树", "学会 → 小树");
+    eq(out.card.stage, "大树", "S=7 → 大树");
 });
 
 check("浇水缓解枯萎 0.25，不会减成负数", () => {
@@ -180,8 +180,8 @@ check("纯函数：不改传进来的卡", () => {
 check("阶段与叶量由 S 推导", () => {
     eq([srs.stageOf({reps: 0, s: 0}), srs.leafTierOf({reps: 0, s: 0})], ["发芽", "zero"], "没成功过");
     eq([srs.stageOf({reps: 1, s: 1}), srs.leafTierOf({reps: 1, s: 1})], ["幼苗", "sparse"], "S=1");
-    eq([srs.stageOf({reps: 2, s: 3}), srs.leafTierOf({reps: 2, s: 3})], ["幼苗", "normal"], "S=3");
-    eq([srs.stageOf({reps: 3, s: 7}), srs.leafTierOf({reps: 3, s: 7})], ["小树", "dense"], "S=7 学会");
+    eq([srs.stageOf({reps: 2, s: 3}), srs.leafTierOf({reps: 2, s: 3})], ["小树", "normal"], "S=3");
+    eq([srs.stageOf({reps: 3, s: 7}), srs.leafTierOf({reps: 3, s: 7})], ["大树", "dense"], "S=7");
     eq([srs.stageOf({reps: 5, s: 30}), srs.leafTierOf({reps: 5, s: 30})], ["成材", "full"], "S=30 掌握");
 });
 

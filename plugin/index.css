@@ -587,7 +587,13 @@
     background: var(--b3-theme-error-lightest, var(--b3-theme-surface-light));
 }
 
-/* ---------- 浇水 / 施肥动画 ---------- */
+/* ---------- 浇水 / 施肥动画 ----------
+ *
+ * 方案 §9.6 的两条纪律在这里落地：
+ *   · 插画只用纯色块 —— 无描边、无渐变、无投影，体积感靠暗 / 主 / 亮三层色块；
+ *   · 动画只用 transform 与 opacity —— 不动 top / left / filter。
+ * 位置（--tool-right / --spout-x / --spout-y）由 panel.js 按舞台真实尺寸算成像素写进来。
+ */
 
 /* 特效层铺在画布上、热区下面；不吃鼠标事件，纯粹是视觉。 */
 .wf-fx-layer {
@@ -595,11 +601,9 @@
     inset: 0;
     overflow: hidden;
     pointer-events: none;
-    /* 工具离舞台右边的距离。粒子起点也从它推算，保证水 / 肥始终跟着壶 / 袋。 */
     --tool-right: 24%;
-    /* 倾倒后壶嘴 / 袋口停在工具内约 (2px, 92px)：工具停在 top:5%，宽 118px。 */
-    --spout-x: calc(100% - var(--tool-right) - 116px);
-    --spout-y: calc(5% + 92px);
+    --spout-x: 300px;
+    --spout-y: 93px;
 }
 
 /* 洒水壶 / 肥料袋：从右上探入、倾倒、再退场。倾角让壶嘴正对树冠。 */
@@ -610,110 +614,154 @@
     width: 118px;
     opacity: 0;
     transform-origin: 74% 74%;
-    will-change: transform, top, opacity;
+    will-change: transform, opacity;
 }
 .wf-fx-art {
     display: block;
     width: 100%;
     height: auto;
-    filter: drop-shadow(0 3px 4px rgba(0, 0, 0, .18));
 }
 .wf-fx--water .wf-fx-tool { animation: wf-can-tilt 1.9s ease-in-out .05s both; }
 .wf-fx--fert  .wf-fx-tool { animation: wf-bag-tilt 1.9s ease-in-out .05s both; }
 
 @keyframes wf-can-tilt {
-    0%   { top: -16%; opacity: 0; transform: rotate(-4deg); }
-    14%  { top: 2%;   opacity: 1; transform: rotate(-4deg); }
-    28%  { top: 5%;   opacity: 1; transform: rotate(-40deg); }  /* 倾倒：壶嘴朝下 */
-    72%  { top: 5%;   opacity: 1; transform: rotate(-40deg); }  /* 持续浇水 */
-    86%  { top: 2%;   opacity: 1; transform: rotate(-4deg); }   /* 回正 */
-    100% { top: -14%; opacity: 0; transform: rotate(-4deg); }   /* 退场 */
+    0%   { opacity: 0; transform: translate(28px, -78px) rotate(-4deg); }
+    14%  { opacity: 1; transform: translate(0, -20px) rotate(-4deg); }
+    28%  { opacity: 1; transform: translate(0, 0) rotate(-40deg); }  /* 倾倒：壶嘴朝下 */
+    72%  { opacity: 1; transform: translate(0, 0) rotate(-40deg); }  /* 持续浇水 */
+    86%  { opacity: 1; transform: translate(0, -20px) rotate(-4deg); }   /* 回正 */
+    100% { opacity: 0; transform: translate(28px, -78px) rotate(-4deg); } /* 退场 */
 }
 @keyframes wf-bag-tilt {
-    0%   { top: -16%; opacity: 0; transform: rotate(6deg); }
-    14%  { top: 2%;   opacity: 1; transform: rotate(6deg); }
-    28%  { top: 5%;   opacity: 1; transform: rotate(-52deg); }  /* 倾倒：袋口朝下 */
-    72%  { top: 5%;   opacity: 1; transform: rotate(-52deg); }
-    86%  { top: 2%;   opacity: 1; transform: rotate(6deg); }
-    100% { top: -14%; opacity: 0; transform: rotate(6deg); }
+    0%   { opacity: 0; transform: translate(28px, -78px) rotate(6deg); }
+    14%  { opacity: 1; transform: translate(0, -20px) rotate(6deg); }
+    28%  { opacity: 1; transform: translate(0, 0) rotate(-52deg); }  /* 倾倒：袋口朝下 */
+    72%  { opacity: 1; transform: translate(0, 0) rotate(-52deg); }
+    86%  { opacity: 1; transform: translate(0, -20px) rotate(6deg); }
+    100% { opacity: 0; transform: translate(28px, -78px) rotate(6deg); }
 }
 
-/* 水珠：从壶嘴落下，几乎垂直地洒到树冠。起点由壶 / 袋位置推算，跟着工具走。 */
+/* 水珠：纯色块水滴 + 一小块亮色高光，起点 / 途中 / 终点三个位移点由 JS 算好。 */
 .wf-fx-drop {
     position: absolute;
-    top: calc(var(--spout-y) + var(--sx, 0px));
-    left: calc(var(--spout-x) + var(--bx, 0px));
-    width: 6px;
-    height: 9px;
+    top: var(--spout-y);
+    left: var(--spout-x);
+    width: 7px;
+    height: 10px;
     border-radius: 60% 60% 60% 0;
-    background: linear-gradient(135deg, var(--b3-theme-primary-light, #9cc4ea), var(--b3-theme-primary, #4c8eda));
-    transform: rotate(-45deg) scale(.4);
+    background: var(--c, #6fb7d9);
     opacity: 0;
+    transform: translate(var(--sx, 0px), var(--sy, 0px)) rotate(-45deg) scale(.4);
     animation: wf-drop-spray 1s cubic-bezier(.35, .05, .7, 1) forwards;
+}
+.wf-fx-drop::after {
+    content: "";
+    position: absolute;
+    left: 1.5px;
+    top: 1.5px;
+    width: 2px;
+    height: 3px;
+    border-radius: 50%;
+    background: #a9d8ee;
 }
 
 @keyframes wf-drop-spray {
-    0%   { top: calc(var(--spout-y) + var(--sx, 0px)); left: calc(var(--spout-x) + var(--bx, 0px)); opacity: 0; transform: rotate(-45deg) scale(.4); }
-    12%  { opacity: .95; transform: rotate(-45deg) scale(1); }
-    100% { top: 58%; left: var(--ex, 50%); opacity: 0; transform: rotate(-45deg) scale(.7); }
+    0%   { opacity: 0;   transform: translate(var(--sx, 0px), var(--sy, 0px)) rotate(-45deg) scale(.4); }
+    12%  { opacity: .95; transform: translate(var(--mx, 0px), var(--my, 0px)) rotate(-45deg) scale(1); }
+    100% { opacity: 0;   transform: translate(var(--ex, 0px), var(--ey, 0px)) rotate(-45deg) scale(.7); }
 }
 
-/* 肥料颗粒：从袋口落下，撒到树根附近 */
+/* 肥料颗粒：小方块（不是圆点 —— 与水珠区分开），三种土 / 叶色轮换 */
 .wf-fx-mote {
     position: absolute;
-    top: calc(var(--spout-y) + var(--sx, 0px));
-    left: calc(var(--spout-x) + var(--bx, 0px));
+    top: var(--spout-y);
+    left: var(--spout-x);
     width: 6px;
     height: 6px;
-    border-radius: 50%;
-    background: radial-gradient(circle at 35% 35%, var(--b3-theme-success-light, #bfe3ca), var(--b3-theme-success, #5f9e77));
+    border-radius: 2px;
+    background: var(--c, #c9a66b);
     opacity: 0;
+    transform: translate(var(--sx, 0px), var(--sy, 0px)) scale(.5);
     animation: wf-mote-spray 1.05s cubic-bezier(.3, .05, .7, 1) forwards;
 }
 
 @keyframes wf-mote-spray {
-    0%   { top: calc(var(--spout-y) + var(--sx, 0px)); left: calc(var(--spout-x) + var(--bx, 0px)); opacity: 0; transform: scale(.5); }
-    14%  { opacity: .95; transform: scale(1); }
-    100% { top: 72%; left: var(--ex, 50%); opacity: 0; transform: scale(.8); }
+    0%   { opacity: 0;   transform: translate(var(--sx, 0px), var(--sy, 0px)) scale(.5); }
+    14%  { opacity: .95; transform: translate(var(--mx, 0px), var(--my, 0px)) scale(1); }
+    100% { opacity: 0;   transform: translate(var(--ex, 0px), var(--ey, 0px)) scale(.8); }
 }
 
-/* 树的反馈：等水洒到之后再晃 / 长；答对多一个「长高」回弹 */
-.wf-fx--water.wf-fx--grow .wf-canvas svg {
-    animation: wf-water-grow 1.1s ease-in-out .5s both;
+/* 落点反馈：水渍摊开 / 养分渗进土里 —— 纯色块，只用 transform 与 opacity */
+.wf-fx-splash,
+.wf-fx-soak {
+    position: absolute;
+    opacity: 0;
 }
-.wf-fx--water.wf-fx--wilt .wf-canvas svg {
-    animation: wf-water-wilt .9s ease-in-out .45s both;
+.wf-fx-splash {
+    width: 30px;
+    height: 9px;
+    margin: -4.5px 0 0 -15px;
+    border-radius: 50%;
+    background: #6fb7d9;
+    animation: wf-splash .7s ease-out forwards;
 }
-.wf-fx--fert.wf-fx--grow .wf-canvas svg {
-    animation: wf-fert-grow 1.1s ease-out .5s both;
-}
-.wf-fx--fert.wf-fx--wilt .wf-canvas svg {
-    animation: wf-fert-wilt .9s ease-in-out .45s both;
+.wf-fx-soak {
+    width: 10px;
+    height: 10px;
+    margin: -5px 0 0 -5px;
+    border-radius: 50%;
+    background: #5f9e77;
+    animation: wf-soak .8s ease-out forwards;
 }
 
+@keyframes wf-splash {
+    0%   { opacity: 0;   transform: scale(.3); }
+    30%  { opacity: .5;  transform: scale(.85); }
+    100% { opacity: 0;   transform: scale(1.5); }
+}
+@keyframes wf-soak {
+    0%   { opacity: 0;   transform: translateY(6px) scale(.4); }
+    30%  { opacity: .75; transform: translateY(0) scale(1); }
+    100% { opacity: 0;   transform: translateY(-10px) scale(.8); }
+}
+
+/* 树的反馈：只动「植株」层，土块钉在地上不动。
+   根部是植株包围盒的底边中点 —— 树从根上晃 / 长，而不是整张图绕中心转。 */
+.wf-tree-plant {
+    transform-box: fill-box;
+    transform-origin: 50% 100%;
+}
+.wf-fx--water.wf-fx--grow .wf-tree-plant { animation: wf-water-grow 1.1s ease-in-out .5s both; }
+.wf-fx--water.wf-fx--wilt .wf-tree-plant { animation: wf-water-wilt .9s ease-in-out .45s both; }
+.wf-fx--fert.wf-fx--grow .wf-tree-plant { animation: wf-fert-grow 1.1s ease-out .5s both; }
+.wf-fx--fert.wf-fx--wilt .wf-tree-plant { animation: wf-fert-wilt .9s ease-in-out .45s both; }
+
+/* 浇水：先「喝饱」微微压低，再从根部弹起来 */
 @keyframes wf-water-grow {
-    0%   { transform: rotate(0) scale(1); }
-    22%  { transform: rotate(-1.4deg) scale(1); }
-    48%  { transform: rotate(1deg) scale(1.035); }
-    72%  { transform: rotate(-.5deg) scale(1.02); }
-    100% { transform: rotate(0) scale(1.02); }
+    0%   { transform: scale(1, 1); }
+    18%  { transform: scale(1.02, .975); }
+    46%  { transform: scale(.985, 1.035); }
+    72%  { transform: scale(1.008, .995); }
+    100% { transform: scale(1, 1); }
 }
+/* 答错：只是轻轻晃一下，不掉叶、不出现负面符号（原则 2「惩罚要软」） */
 @keyframes wf-water-wilt {
-    0%   { transform: rotate(0); }
-    30%  { transform: rotate(-1.2deg); }
-    65%  { transform: rotate(.8deg); }
-    100% { transform: rotate(0); }
+    0%   { transform: rotate(0deg); }
+    30%  { transform: rotate(-1.6deg); }
+    65%  { transform: rotate(1deg); }
+    100% { transform: rotate(0deg); }
 }
+/* 施肥：养分从根往上顶，整株拔高一线再回落 */
 @keyframes wf-fert-grow {
-    0%   { transform: scale(1); filter: brightness(1); }
-    40%  { transform: scale(1.045); filter: brightness(1.12); }
-    70%  { transform: scale(1.02); filter: brightness(1.04); }
-    100% { transform: scale(1.02); filter: brightness(1); }
+    0%   { transform: scale(1, 1); }
+    35%  { transform: scale(1.03, 1.05); }
+    65%  { transform: scale(.995, 1.01); }
+    100% { transform: scale(1, 1); }
 }
 @keyframes wf-fert-wilt {
-    0%   { transform: scale(1); }
-    35%  { transform: scale(.985); }
-    100% { transform: scale(1); }
+    0%   { transform: scale(1, 1); }
+    35%  { transform: scale(1.01, .985); }
+    100% { transform: scale(1, 1); }
 }
 
 /* 结果条淡入，和树上的动画一起出现 */
@@ -730,10 +778,12 @@
     .wf-fx-tool,
     .wf-fx-drop,
     .wf-fx-mote,
-    .wf-fx--water.wf-fx--grow .wf-canvas svg,
-    .wf-fx--water.wf-fx--wilt .wf-canvas svg,
-    .wf-fx--fert.wf-fx--grow .wf-canvas svg,
-    .wf-fx--fert.wf-fx--wilt .wf-canvas svg,
+    .wf-fx-splash,
+    .wf-fx-soak,
+    .wf-fx--water.wf-fx--grow .wf-tree-plant,
+    .wf-fx--water.wf-fx--wilt .wf-tree-plant,
+    .wf-fx--fert.wf-fx--grow .wf-tree-plant,
+    .wf-fx--fert.wf-fx--wilt .wf-tree-plant,
     .wf-quiz-result {
         animation: none !important;
     }

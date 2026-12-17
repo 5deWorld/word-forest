@@ -11,13 +11,12 @@
  */
 const DAY_MS = 86400000;
 
-const STAGE_SAPLING = 7;
-const STAGE_MASTERED = 30;
-const LEAF_SPARSE = 3;
-const LEAF_NORMAL = 7;
-const LEAF_DENSE = 30;
+/* 阶段与叶量档位一一对应：发芽 zero / 幼苗 sparse / 小树 normal / 大树 dense / 成材 full。 */
+const TIER_SPARSE = 3;
+const TIER_NORMAL = 7;
+const TIER_DENSE = 30;
 
-const STAGE_ORDER = {"发芽": 0, "幼苗": 1, "小树": 2, "成材": 3};
+const STAGE_ORDER = {"发芽": 0, "幼苗": 1, "小树": 2, "大树": 3, "成材": 4};
 const LEAF_ORDER = {zero: 0, sparse: 1, normal: 2, dense: 3, full: 4};
 
 /** 每张卡的闪卡投影字段（与旧的 srs 并存，srs 一个字节都不动）。 */
@@ -48,17 +47,20 @@ const parseTime = (v) => {
     return Number.isFinite(t) && t > 0 ? t : 0;
 };
 
-/** 阶段 / 叶量只由 S 决定，阈值与原方案一致。 */
+/** 阶段 / 叶量只由 S 决定，阶段与叶量档位共用同一套阈值。 */
 const stageOf = (s) => {
     const x = Number(s) || 0;
     if (x <= 0) {
         return "发芽";
     }
-    if (x < STAGE_SAPLING) {
+    if (x < TIER_SPARSE) {
         return "幼苗";
     }
-    if (x < STAGE_MASTERED) {
+    if (x < TIER_NORMAL) {
         return "小树";
+    }
+    if (x < TIER_DENSE) {
+        return "大树";
     }
     return "成材";
 };
@@ -68,13 +70,13 @@ const leafTierOf = (s) => {
     if (x <= 0) {
         return "zero";
     }
-    if (x < LEAF_SPARSE) {
+    if (x < TIER_SPARSE) {
         return "sparse";
     }
-    if (x < LEAF_NORMAL) {
+    if (x < TIER_NORMAL) {
         return "normal";
     }
-    if (x < LEAF_DENSE) {
+    if (x < TIER_DENSE) {
         return "dense";
     }
     return "full";

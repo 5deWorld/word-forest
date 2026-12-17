@@ -487,7 +487,7 @@ await check("重扫：保留复习进度，只更新形态", async () => {
     await tick();
 
     /* 假装用户复习过 analyze，还摘了一颗果 */
-    store.data.cards[D1].stage = "成材";
+    store.data.cards[D1].stage = "大树";
     store.data.cards[D1].leafTier = "dense";
     store.data.cards[D1].overdue = 0.4;
     store.data.cards[D1].pickedIdx = [0];
@@ -525,7 +525,7 @@ await check("重扫：保留复习进度，只更新形态", async () => {
     await tick();
 
     eq(Object.keys(store.data.cards).length, 4, "应有 4 张卡");
-    eq(store.data.cards[D1].stage, "成材", "阶段应保留");
+    eq(store.data.cards[D1].stage, "大树", "阶段应保留");
     eq(store.data.cards[D1].leafTier, "dense", "叶量应保留");
     eq(store.data.cards[D1].overdue, 0.4, "逾期应保留");
     eq(store.data.cards[D1].pickedIdx, [0], "已摘果应保留");
@@ -961,8 +961,68 @@ await check("动画：施肥后飘微粒，特效不改施肥计数", async () =
     assert(byClass(host, "wf-fx-mote").length > 0, "特效层应有微粒");
     const bag = byClass(host, "wf-fx-tool")[0];
     assert(bag && bag.children.some((c) => c.tagName === "svg"), "施肥应出现肥料袋 SVG");
+    /* 方案 §9.6：插画只用纯色块，不带描边 / 渐变 / 滤镜 */
+    findAll(bag, () => true).forEach((n) => {
+        ["stroke", "stroke-width", "filter"].forEach((k) => {
+            assert(!(n.attrs && k in n.attrs), "肥料袋图元不应带 " + k);
+        });
+    });
+    assert(byClass(host, "wf-fx-soak").length === 1, "施肥应有养分渗入的落点反馈");
     eq(plugin.saves, savesBefore + 1, "动画不应额外落盘");
     eq(store.data.ledger.fert, 1, "施肥次数仍只记一次");
+});
+
+await check("动画：工具是扁平色块（无描边 / 渐变 / 滤镜），粒子轨迹走 transform", async () => {
+    const {host, store} = await plantAndOpenDetail();
+    const word = detailWord(host);
+    const card = Object.values(store.data.cards).find((c) => c.word === word);
+
+    buttonByText(host, "浇水").click();
+    await tick();
+    const info = byClass(host, "wf-info")[0];
+    const right = byClass(info, "wf-quiz-opt").find((b) => b._text === srs.senseOf(card));
+    right.click();
+    await tick();
+
+    /* 洒水壶：纯色块分层，没有描边 / 渐变 / 滤镜 */
+    const tool = byClass(host, "wf-fx-tool")[0];
+    assert(tool, "浇水应出现洒水壶");
+    const nodes = findAll(tool, () => true);
+    nodes.forEach((n) => {
+        ["stroke", "stroke-width", "filter"].forEach((k) => {
+            assert(!(n.attrs && k in n.attrs), "洒水壶图元不应带 " + k);
+        });
+    });
+    const fills = new Set(nodes.map((n) => n.attrs && n.attrs.fill).filter(Boolean));
+    assert(fills.size >= 3, "体积感应靠暗 / 主 / 亮多层色块，实际只有 " + fills.size + " 种 fill");
+    /* 插画用固定色板，不跟主题走（方案 §9.6） */
+    [...fills].forEach((f) => assert(/^#[0-9a-f]{6}$/i.test(f), "插画 fill 应是固定色板里的纯色，实际 " + f));
+
+    /* 粒子：起点 / 途中 / 终点三个位移点都由 JS 算成像素，动画只动 transform */
+    const drop = byClass(host, "wf-fx-drop")[0];
+    ["--sx", "--sy", "--mx", "--my", "--ex", "--ey"].forEach((k) => {
+        assert(drop.style.getPropertyValue(k), "水滴应带轨迹参数 " + k);
+    });
+    assert(/px$/.test(drop.style.getPropertyValue("--ex")), "终点位移应是像素值");
+    assert(byClass(host, "wf-fx-splash").length === 1, "浇水应有落点水渍");
+});
+
+await check("详情：植株与地块分层，动画只动植株", async () => {
+    const {host} = await plantAndOpenDetail();
+    const svg = byClass(host, "wf-canvas")[0].children[0];
+    const treeG = svg.children.find((c) => c.tagName === "g");
+    assert(treeG, "详情应画出一棵树");
+    const still = byClass(treeG, "wf-tree-still")[0];
+    const plant = byClass(treeG, "wf-tree-plant")[0];
+    assert(still && plant, "树应拆成「地块层」与「植株层」");
+    const kinds = (el) => (el.children || []).map((c) => c.attrs && c.attrs["data-kind"]);
+    const stillKinds = kinds(still);
+    const plantKinds = kinds(plant);
+    assert(stillKinds.includes("soil"), "地块层应含土块");
+    assert(stillKinds.includes("shadow"), "地块层应含地面投影");
+    assert(plantKinds.length > 0, "植株层应有图元");
+    assert(!plantKinds.includes("soil") && !plantKinds.includes("shadow"), "植株层不应含地块图元");
+    assert(!stillKinds.includes("leaf") && !stillKinds.includes("trunk"), "地块层不应含树体图元");
 });
 
 /* ---------- 回归：详情返回后分页不应错位 ---------- */
@@ -1106,7 +1166,7 @@ await check("接入必选：确认种下后自动制卡（不等用户点按钮�
     await tick();
     eq(boundCalls, 1, "确认种下后应自动制卡一次");
     /* 状态栏说清双轨口径 */
-    assert(textOf(host).includes("手动浇水"), "状态栏应显示双轨口径");
+    assert(textOf(host).includes("答题/次数浇水"), "状态栏应显示双轨口径");
 });
 
 await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", async () => {
@@ -1121,8 +1181,9 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     const flashcard = {
         isOn: () => true,
         ensureBound: async () => ({added: 0}),
-        recordQuiz: (id, right) => ({counted: right, action: right ? "fert" : null, reason: "ok", leveled: false, card: store.data.cards[id]}),
+        quizWater: (id, right) => ({counted: right, action: right ? "water" : null, reason: "ok", leveled: false, card: store.data.cards[id]}),
         useWater: () => ({action: "water", counted: true, leveled: false, card: store.data.cards[Object.keys(store.data.cards)[0]]}),
+        useFert: () => ({action: "fert", counted: true, leveled: false, reason: "ok", card: store.data.cards[Object.keys(store.data.cards)[0]]}),
         reviewCard: async (id) => {
             reviewed.push(id);
             return {ok: true, cardID: "card1", deckID: "deck1"};
@@ -1146,9 +1207,23 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     const info = textOf(byClass(host, "wf-info")[0]);
     assert(info.includes("浇水 0 / 3"), "详情应显示浇水进度");
     assert(info.includes("解锁施肥"), "浇水未满应提示先解锁施肥");
-    assert(info.includes("暂无可浇水次数"), "无次数时应显示提示");
+    assert(info.includes("次数浇水可浇 0 次"), "无次数时应显示次数浇水余额");
+    assert(info.includes("答题浇水今日还可 3 次"), "应显示答题浇水今日剩余次数");
+    /* 按钮一：答题浇水（即使没次数也能答题，答对立刻浇） */
+    const quizBtn = buttonByText(host, "答题浇水（今日还可 3 次）");
+    assert(quizBtn, "应有答题浇水按钮");
+    assert(quizBtn.disabled === false, "答题浇水按钮应可点");
+    quizBtn.click();
+    await tick();
+    assert(byClass(host, "wf-quiz").length > 0, "点答题浇水应进入出题界面");
+    /* 出题后返回详情，再测其余按钮 */
+    const backBtn = buttonByText(host, "不浇了");
+    assert(backBtn, "出题界面应有「不浇了」返回按钮");
+    backBtn.click();
+    await tick();
+    /* 按钮二：次数浇水（没次数时变「复习这张卡」入口） */
     const waterBtn = buttonByText(host, "没水了 · 复习这张卡");
-    assert(waterBtn, "没有次数时浇水按钮应变成「复习这张卡」");
+    assert(waterBtn, "没次数时次数浇水按钮应变成「复习这张卡」");
     assert(waterBtn.disabled === false, "没水时按钮应可点（去复习这张卡）");
     const cardId = Object.keys(store.data.cards)[0];
     waterBtn.click();
@@ -1159,9 +1234,47 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     goBtn.click();
     await tick();
     eq(reviewed, [cardId, "deck"], "复习全部闪卡应打开卡包复习（不钉卡）");
-    const fertBtn = buttonByText(host, "做题施肥");
-    assert(fertBtn, "应有做题施肥入口");
+    /* 施肥按钮：改为消耗次数，浇水未解锁时禁用 */
+    const fertBtn = buttonByText(host, "施肥（可施 0 次）");
+    assert(fertBtn, "应有施肥按钮（显示施肥次数）");
     assert(fertBtn.disabled === true, "浇水未解锁时施肥按钮应禁用");
+});
+
+await check("没水了复习这张卡：卡被埋/暂停/搁置或取不到时给出可操作提示", async () => {
+    for (const [reason, needle] of [
+        ["inactive", "暂停 / 埋藏 / 搁置"],
+        ["none", "稍后编辑"],
+    ]) {
+        resetGarden();
+        messages.length = 0;
+        const plugin = makePlugin();
+        const store = createStore(plugin);
+        await store.load();
+        store.data.garden = Object.assign({}, GARDEN);
+        const flashcard = {
+            isOn: () => true,
+            ensureBound: async () => ({added: 0}),
+            quizWater: () => ({counted: true, action: "water", reason: "ok", leveled: false}),
+            useWater: () => ({action: "water", counted: true, leveled: false}),
+            useFert: () => ({action: "fert", counted: true, reason: "ok", leveled: false}),
+            reviewCard: async () => ({ok: false, reason}),
+            openDeck: () => true,
+        };
+        const panel = createPanel({store, app: {}, flashcard, today: T0});
+        const host = makeEl("div");
+        panel.mount(host);
+        buttonByText(host, "扫描预览").click();
+        await tick();
+        buttonByText(host, "确认种下").click();
+        await tick();
+        const hot = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
+        hot.click();
+        await tick();
+        buttonByText(host, "没水了 · 复习这张卡").click();
+        await tick();
+        assert(messages.some((m) => m.type === "info" && m.msg.includes(needle)),
+            reason + " 应给出含「" + needle + "」的提示：" + JSON.stringify(messages));
+    }
 });
 
 await check("掌握度门槛：详情显示调整后的门槛与「更渴」提示", async () => {
@@ -1173,8 +1286,9 @@ await check("掌握度门槛：详情显示调整后的门槛与「更渴」提�
     const flashcard = {
         isOn: () => true,
         ensureBound: async () => ({added: 0}),
-        recordQuiz: () => ({counted: false, action: "fert", reason: "need-water", leveled: false}),
+        quizWater: () => ({counted: true, action: "water", reason: "ok", leveled: false}),
         useWater: () => ({action: "water", counted: true, leveled: false}),
+        useFert: () => ({action: "fert", counted: true, reason: "ok", leveled: false}),
     };
     const panel = createPanel({store, app: {}, flashcard, today: T0});
     const host = makeEl("div");
@@ -1203,8 +1317,9 @@ await check("一天可浇多次：详情显示今日额度与上限，按钮按�
     const flashcard = {
         isOn: () => true,
         ensureBound: async () => ({added: 0}),
-        recordQuiz: () => ({counted: false, action: "fert", reason: "need-water", leveled: false}),
+        quizWater: () => ({counted: true, action: "water", reason: "ok", leveled: false, card: store.data.cards[Object.keys(store.data.cards)[0]]}),
         useWater: () => ({action: "water", counted: true, leveled: false, card: store.data.cards[Object.keys(store.data.cards)[0]]}),
+        useFert: () => ({action: "fert", counted: true, reason: "ok", leveled: false, card: store.data.cards[Object.keys(store.data.cards)[0]]}),
     };
     const panel = createPanel({store, app: {}, flashcard, today: T0});
     const host = makeEl("div");
@@ -1214,20 +1329,20 @@ await check("一天可浇多次：详情显示今日额度与上限，按钮按�
     buttonByText(host, "确认种下").click();
     await tick();
     const id = Object.keys(store.data.cards)[0];
-    Object.assign(store.data.cards[id].grow, {bank: 5, bankDay: T0, bankToday: 2, waterDay: T0, waterToday: 1});
+    Object.assign(store.data.cards[id].grow, {bank: 5, bankDay: T0, bankToday: 2, waterDay: T0, waterToday: 1, fertBank: 2});
     const hot = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
     hot.click();
     await tick();
     const info = textOf(byClass(host, "wf-info")[0]);
     assert(info.includes("可浇 5 次"), "应显示囤着的浇水次数");
-    assert(info.includes("今日已浇 1/3、已攒 2/3"), "应显示今日浇水 / 攒次数与上限");
-    assert(info.includes("最多囤 9 次"), "应说明囤积上限");
-    assert(buttonByText(host, "浇水（今日可浇 2 次）"), "按钮按额度和每日上限取小显示");
-    /* 当日浇满：按钮禁用并提示明日再来 */
-    store.data.cards[id].grow.waterToday = 3;
+    assert(info.includes("今日已浇 1 次、已攒 2 次"), "应显示今日浇水 / 攒次数统计");
+    assert(!info.includes("最多囤") && !info.includes("已浇满") && !info.includes("每天最多"), "不应出现上限表述");
+    assert(buttonByText(host, "次数浇水（可浇 5 次）"), "按钮按库存显示可浇次数");
+    /* 同日已浇很多次也不挡：次数浇水按钮仍可用，次数只看库存 */
+    store.data.cards[id].grow.waterToday = 8;
     panel.render();
-    assert(buttonByText(host, "浇水（今日已满）"), "当日浇满后按钮文案");
-    assert(buttonByText(host, "浇水（今日已满）").disabled === true, "当日浇满后按钮应禁用");
+    assert(buttonByText(host, "次数浇水（可浇 5 次）"), "当日已浇 8 次仍可浇，按钮不禁用");
+    assert(buttonByText(host, "次数浇水（可浇 5 次）").disabled !== true, "无每日上限，按钮应可用");
 });
 
 /* ------------------------------------------------------------------ */

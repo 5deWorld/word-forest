@@ -6,7 +6,8 @@
  * 而那条路只调 srs.applyReview()，调度规则不在面板里另写一份。
  *
  * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。
- * 里程碑二（浇水复习）：详情页点「浇水」→ 出题（认识 / 回忆）→ 答对才让树变化。
+ * 里程碑二（浇水复习）：详情页两条浇水路——「答题浇水」出题（认识 / 回忆）、答对立刻浇（每天 3 次）；
+ *   「次数浇水」消耗闪卡攒的浇水次数（无上限）；施肥消耗闪卡攒的施肥次数。
  *
  * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前
  * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
@@ -55,37 +56,73 @@ const svgEl = (tag, attrs, kids) => {
     return e;
 };
 
-/** 一把倾斜的洒水壶：壶身 + 提手 + 壶嘴 + 花洒头。视角朝左，配 CSS 旋转成倾倒状。 */
+/**
+ * 动画插画的固定色板（方案 §9.6：插画用固定色，不跟主题走）。
+ * 只用纯色块：没有描边、没有渐变、没有投影 —— 体积感靠暗 / 主 / 亮三层色块叠出来。
+ */
+const FX_COLORS = {
+    canDark: "#2f6f6a",
+    canMain: "#4f8f8a",
+    canLight: "#8fc4b9",
+    canHi: "#c9e6de",
+    water: "#6fb7d9",
+    waterLight: "#a9d8ee",
+    bagDark: "#8a6a3f",
+    bagMain: "#c9a66b",
+    bagLight: "#e6cf9a",
+    bagFold: "#f1e3bd",
+    leaf: "#5f9e77",
+    leafLight: "#a8d5b5",
+};
+
+/** 工具倾倒后，壶嘴 / 袋口相对工具左上角的落点（像素）。由 viewBox 坐标 + 旋转角实算。 */
+const SPOUT_AT = {
+    water: {x: 3, y: 93},
+    fert: {x: 20, y: 88},
+};
+
+/**
+ * 一把扁平色块的洒水壶：提手 + 壶嘴 + 壶身 + 壶口沿 + 花洒头。
+ * 视角朝左（壶嘴在左），配 CSS 旋转成倾倒状。全程纯色块，无描边。
+ */
 const makeWateringCan = () => {
-    const stroke = "var(--b3-theme-on-surface, #3a6ea5)";
+    const C = FX_COLORS;
     const g = svgEl("g", null, [
-        svgEl("path", {d: "M46 24 C46 2 84 2 84 24", fill: "none", stroke, "stroke-width": 5, "stroke-linecap": "round"}),
-        svgEl("rect", {x: 34, y: 26, width: 58, height: 54, rx: 10,
-            fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
-        svgEl("rect", {x: 30, y: 20, width: 66, height: 10, rx: 5,
-            fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
-        svgEl("path", {d: "M34 38 L4 26 L2 39 L34 60 Z",
-            fill: "var(--b3-theme-primary-light, #7aa5d8)", stroke, "stroke-width": 2}),
-        svgEl("ellipse", {cx: 5, cy: 33, rx: 6, ry: 10, transform: "rotate(18 5 33)",
-            fill: "var(--b3-theme-primary, #4c8eda)", stroke, "stroke-width": 2}),
+        /* 提手：外弧 + 内弧围成一条实心环带（描边画不出粗细均匀的环，直接用色块） */
+        svgEl("path", {d: "M46 28 C46 4 86 4 86 28 L80 28 C80 12 52 12 52 28 Z", fill: C.canDark}),
+        /* 壶嘴：上亮下暗两层 */
+        svgEl("path", {d: "M36 38 L8 27 L6 39 L36 60 Z", fill: C.canLight}),
+        svgEl("path", {d: "M36 52 L7 37 L6 39 L36 60 Z", fill: C.canMain}),
+        /* 壶身 */
+        svgEl("rect", {x: 34, y: 28, width: 58, height: 54, rx: 10, fill: C.canMain}),
+        /* 壶身暗面：右侧一块色块，体积感靠分层而不是渐变 */
+        svgEl("path", {d: "M74 28 h8 a10 10 0 0 1 10 10 v34 a10 10 0 0 1 -10 10 h-8 Z", fill: C.canDark}),
+        /* 壶口沿 */
+        svgEl("rect", {x: 30, y: 22, width: 66, height: 10, rx: 5, fill: C.canLight}),
+        /* 高光块 */
+        svgEl("rect", {x: 42, y: 38, width: 8, height: 26, rx: 4, fill: C.canHi, opacity: "0.7"}),
+        /* 花洒头 */
+        svgEl("ellipse", {cx: 6, cy: 33, rx: 6, ry: 10, transform: "rotate(18 6 33)", fill: C.canDark}),
     ]);
-    [[2, 29], [6, 28], [3, 35], [7, 34]].forEach(([cx, cy]) => {
-        g.appendChild(svgEl("circle", {cx, cy, r: 1.3, fill: "var(--b3-theme-surface, #fff)"}));
+    [[4, 29], [7, 28], [3, 35], [7, 34]].forEach(([cx, cy]) => {
+        g.appendChild(svgEl("circle", {cx, cy, r: 1.3, fill: C.canHi}));
     });
     return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [g]);
 };
 
-/** 一袋肥料：梯形袋身 + 袋口 + NPK 标记，配 CSS 旋转成撒肥状。 */
+/**
+ * 一袋扁平色块的肥料：袋身 + 右侧暗面 + 折边袋口 + 一片叶标。
+ * 不写文字（字在 100px 左右的尺寸上只剩色块），改用叶标表示「养分」。
+ */
 const makeFertBag = () => {
-    const stroke = "var(--b3-theme-success, #5f9e77)";
-    const label = svgEl("text", {x: 58, y: 62, "text-anchor": "middle", "font-size": "17",
-        "font-weight": "bold", fill: "var(--b3-theme-surface, #fff)"});
-    label.textContent = "NPK";
+    const C = FX_COLORS;
     return svgEl("svg", {viewBox: "0 0 120 92", class: "wf-fx-art", "aria-hidden": "true"}, [
-        svgEl("path", {d: "M32 30 L86 30 L80 82 L38 82 Z",
-            fill: "var(--b3-theme-success-light, #a8d5b5)", stroke, "stroke-width": 2}),
-        svgEl("rect", {x: 29, y: 23, width: 60, height: 9, rx: 3, fill: stroke}),
-        label,
+        svgEl("path", {d: "M32 30 L86 30 L80 82 L38 82 Z", fill: C.bagMain}),
+        svgEl("path", {d: "M68 30 L86 30 L80 82 L64 82 Z", fill: C.bagDark}),
+        svgEl("path", {d: "M29 23 L89 23 L86 31 L32 31 Z", fill: C.bagLight}),
+        svgEl("path", {d: "M29 23 L89 23 L88 27 L30 27 Z", fill: C.bagFold}),
+        svgEl("path", {d: "M56 42 C48 48 48 62 56 70 C64 62 64 48 56 42 Z", fill: C.leaf}),
+        svgEl("path", {d: "M55 46 h2 v22 h-2 Z", fill: C.leafLight}),
     ]);
 };
 
@@ -139,7 +176,8 @@ const createPanel = (ctx) => {
     let syncBusy = false;
     let autoScanning = false;   // 后台重扫串行，避免连续建文档时几次扫描互相覆盖
     /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。
-     *  kind='water' 浇水（认识/回忆），'fert' 施肥（单词填空）—— 题型不同，调度同一套。 */
+     *  闪卡模式下只有 kind='water'（答题浇水，认识/回忆），答对立刻浇水、每天 3 次；
+     *  施肥不再出题，改为按钮直接消耗次数。legacy 模式仍保留 'fert' 填空施肥。 */
     let review = null;
 
     /* ---------- 数据来源 ---------- */
@@ -181,9 +219,9 @@ const createPanel = (ctx) => {
                 g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")
                     : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));
         }
-        /* 接入闪卡是必选项：闪卡攒浇水次数、用户手动浇、做题施肥。 */
+        /* 接入闪卡是必选项：闪卡攒浇水/施肥次数、答题或次数浇水、施肥消耗次数。 */
         statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",
-            fcOn() ? "闪卡攒水 · 手动浇水 · 做题施肥" : "闪卡待接入"));
+            fcOn() ? "闪卡攒次数 · 答题/次数浇水 · 次数施肥" : "闪卡待接入"));
         /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：
            点这一下才切到预览页，再点「确认种下」才写盘。 */
         if (newHint && pending && !scanning) {
@@ -262,6 +300,11 @@ const createPanel = (ctx) => {
     /**
      * 答题提交后播一段动画：洒水壶倾倒浇水 / 肥料袋撒肥，树轻微晃 / 长。
      * 只在视觉层加 DOM 与 class —— 不改 card、store、srs，调度完全不受影响。
+     *
+     * 动画遵守方案 §9.6 的两条纪律：
+     *   · 插画只用**纯色块**（无描边 / 无渐变 / 无投影），体积感靠暗、主、亮三层色块；
+     *   · 动画只用 **transform 与 opacity**，不动 top / left / filter —— 位置在 JS 里算成像素，
+     *     粒子从壶嘴到落点走一条 transform 抛物线。
      */
     const playFx = (kind, out, opts) => {
         if (!fxLayer || !stage) {
@@ -275,30 +318,66 @@ const createPanel = (ctx) => {
             : !!(out && out.effective && out.effects && out.effects.rating >= srs.RATE.HAZY);
         stage.classList.add(right ? "wf-fx--grow" : "wf-fx--wilt");
 
+        /* 舞台尺寸：真实布局读不到（测试桩 / 首帧）时退回一个合理值，动画照常播。 */
+        const W = fxLayer.clientWidth || stage.clientWidth || 560;
+        const H = fxLayer.clientHeight || stage.clientHeight || 420;
+        const toolRight = Math.round(W * 0.24);
+        const spout = SPOUT_AT[isFert ? "fert" : "water"];
+        /* 工具宽 118px、倾倒时停在 top:0 —— 壶嘴 / 袋口的绝对落点就是下面这个点。 */
+        const spoutX = W - toolRight - 118 + spout.x;
+        const spoutY = spout.y;
+        fxLayer.style.setProperty("--tool-right", toolRight + "px");
+        fxLayer.style.setProperty("--spout-x", spoutX + "px");
+        fxLayer.style.setProperty("--spout-y", spoutY + "px");
+
         /* 壶 / 袋从右上探入并倾倒；停在树冠上方，动画结束自动退场。 */
         const tool = h("div", "wf-fx-tool");
         tool.appendChild(isFert ? makeFertBag() : makeWateringCan());
         fxLayer.appendChild(tool);
 
-        /* 从壶嘴洒出的水珠 / 从袋口撒出的颗粒：沿一段角度扇形飞出再落下。 */
+        /* 落点：水洒在树冠上，肥撒在树根处。 */
+        const landX = W * 0.5;
+        const landY = H * (isFert ? 0.72 : 0.58);
+
+        /* 从壶嘴洒出的水珠 / 从袋口撒出的颗粒：起点、途中、终点三个点都算成像素位移。 */
         const n = isFert ? 9 : 11;
+        const tones = isFert
+            ? [FX_COLORS.bagMain, FX_COLORS.bagDark, FX_COLORS.leaf]
+            : [FX_COLORS.water, FX_COLORS.water, FX_COLORS.waterLight];
         for (let i = 0; i < n; i++) {
             const p = h("i", isFert ? "wf-fx-mote" : "wf-fx-drop");
             /* 每条粒子独享一条抛物线：方向、跨度、时长都错开，避免整齐地把水滴排成一列。 */
-            const spread = (i - (n - 1) / 2) / (n - 1);      // -0.5 ~ 0.5
-            /* 起点在壶嘴 / 袋口（位置由 CSS 的 --spout-x/--spout-y 跟着工具算），这里只加几像素散布。 */
-            p.style.setProperty("--sx", (spread * 8).toFixed(1) + "px");
-            p.style.setProperty("--bx", (spread * 10).toFixed(1) + "px");
-            p.style.setProperty("--ex", (50 + spread * 12).toFixed(1) + "%");  // 终点：树冠内（略散）
+            const spread = (i - (n - 1) / 2) / Math.max(1, n - 1);      // -0.5 ~ 0.5
+            const sx = spread * 8;
+            const sy = spread * 4;
+            const ex = landX + spread * W * 0.12 - spoutX;
+            const ey = landY + spread * (isFert ? 6 : 10) - spoutY;
+            const mx = sx + (ex - sx) * 0.12;
+            const my = sy + (ey - sy) * 0.12;
+            p.style.setProperty("--sx", sx.toFixed(1) + "px");
+            p.style.setProperty("--sy", sy.toFixed(1) + "px");
+            p.style.setProperty("--mx", mx.toFixed(1) + "px");
+            p.style.setProperty("--my", my.toFixed(1) + "px");
+            p.style.setProperty("--ex", ex.toFixed(1) + "px");
+            p.style.setProperty("--ey", ey.toFixed(1) + "px");
+            p.style.setProperty("--c", tones[i % tones.length]);
             p.style.animationDelay = (0.42 + i * 0.075).toFixed(2) + "s";
             fxLayer.appendChild(p);
         }
+
+        /* 落点反馈：一圈水渍 / 一点养分渗进土里 —— 同样是纯色块 + transform / opacity。 */
+        const land = h("i", isFert ? "wf-fx-soak" : "wf-fx-splash");
+        land.style.setProperty("left", landX.toFixed(1) + "px");
+        land.style.setProperty("top", landY.toFixed(1) + "px");
+        land.style.animationDelay = (isFert ? "1.05" : "1.0") + "s";
+        fxLayer.appendChild(land);
+
         const mine = fxSeq;
         fxTimer = setTimeout(() => {
             if (mine === fxSeq) {
                 clearFx();
             }
-        }, 2000);
+        }, 2400);
     };
 
     /**
@@ -548,7 +627,25 @@ const createPanel = (ctx) => {
             hotspots: [],
             single: true,
         };
-        canvas.replaceChildren(core.buildSVG(model, {merge: false}));
+        const svg = core.buildSVG(model, {merge: false});
+        /* 把「地块」（土块 / 投影 / 草石）与「植株」拆成两层：
+           浇水 / 施肥动画只让植株动，土块必须钉在地上不跟着晃。
+           buildSVG 在 merge:false 下按 tree.prims 顺序一图元一个 path，两边下标一一对应。 */
+        const treeG = Array.from(svg.children || []).find((c) => c && c.dataset && c.dataset.id === "t0");
+        if (treeG) {
+            const still = svgEl("g", {class: "wf-tree-still"});
+            const plant = svgEl("g", {class: "wf-tree-plant"});
+            still.classList.add("wf-tree-still");
+            plant.classList.add("wf-tree-plant");
+            const STILL_KINDS = {soil: 1, shadow: 1, grass: 1, stone: 1};
+            Array.from(treeG.children || []).forEach((node, i) => {
+                const kind = (tree.prims[i] && tree.prims[i].k) || "";
+                node.setAttribute("data-kind", kind);
+                (STILL_KINDS[kind] ? still : plant).appendChild(node);
+            });
+            treeG.replaceChildren(still, plant);
+        }
+        canvas.replaceChildren(svg);
         hotLayer.replaceChildren();
         labelLayer.replaceChildren();
         tip.hidden = true;
@@ -591,14 +688,12 @@ const createPanel = (ctx) => {
         const waterLine = grow.mature
             ? "已成材，无需再浇"
             : ("浇水 " + grow.water + " / " + grow.waterNeed + thirstTag
-                + (grow.bank > 0 ? " · 可浇 " + grow.bank + " 次" : " · 暂无可浇水次数")
-                + " · 今日已浇 " + grow.waterToday + "/" + grow.dailyWaterMax
-                + "、已攒 " + grow.bankToday + "/" + grow.dailyBankMax
-                + "（最多囤 " + grow.bankCap + " 次）");
+                + " · 次数浇水可浇 " + grow.bank + " 次、答题浇水今日还可 " + grow.quizLeft
+                + " 次 · 今日已浇 " + grow.waterToday + " 次、已攒 " + grow.bankToday + " 次");
         const fertLine = grow.mature
             ? "已成材，无需再施"
             : (grow.unlocked
-                ? "施肥 " + grow.fert + " / " + grow.fertNeed + "（做题答对一次施一次）"
+                ? "施肥 " + grow.fert + " / " + grow.fertNeed + "（可施 " + grow.fertBank + " 次）"
                 : "浇水满 " + grow.waterNeed + " 次后解锁施肥");
         const reviewRow = fcOn()
             ? ["闪卡", fc.reps
@@ -670,31 +765,42 @@ const createPanel = (ctx) => {
 
         const own = cards().source === "garden";
         if (fcOn()) {
-            /* 浇水 = 玩家手动动作：消耗一次 bank → 播洒水壶动画 → water +1。
-               次数来自每一次闪卡评分（含 again/hard），每卡每天最多攒 3 次、最多囤 9 次；
-               一天可浇多次，但每卡每天最多浇 3 次；评分同时按掌握度调本阶段门槛。 */
+            /* 两条浇水路：① 答题浇水（词林出题，答对立刻浇，每天 3 次）；
+               ② 次数浇水（消耗闪卡攒的次数，无上限）。施肥消耗闪卡攒的施肥次数。 */
+
+            /* ---- 按钮一：答题浇水 ---- */
+            const canQuiz = own && !grow.mature && grow.quizLeft > 0 && !!flashcard;
+            const quizBtn = h("button", "wf-btn wf-btn--primary", grow.mature ? "已成材"
+                : ("答题浇水（今日还可 " + grow.quizLeft + " 次）"));
+            quizBtn.type = "button";
+            quizBtn.disabled = !canQuiz;
+            quizBtn.title = !own
+                ? "示例词表没有对应闪卡 —— 先种下自己的词"
+                : (grow.mature ? "这棵树已经成材，不用再浇"
+                    : (grow.quizLeft <= 0 ? "今天答题浇水已浇满 3 次，明天再来"
+                        : "用词林出的认识/回忆题复习，答对立刻给这棵树浇水；每天最多浇对 3 次，答错不占名额"));
+            quizBtn.addEventListener("click", () => startReview(card, "water"));
+            actions.appendChild(quizBtn);
+
+            /* ---- 按钮二：次数浇水 ----
+               次数来自每一次闪卡评分（含 again/hard），没有上限；攒了几次就能连浇几次。
+               没次数时这个按钮变成「去复习这张卡」的入口（钉卡，见 sync.reviewCard）。 */
             const canWater = own && !grow.mature && grow.canWater > 0 && !!flashcard;
-            /* 没有次数时，这个按钮就是「去复习这张卡」的入口：
-               打开思源原生闪卡复习，第一张就是这棵树对应的卡（钉卡，见 sync.reviewCard）。 */
-            const noBank = own && !grow.mature && grow.waterLeftToday > 0 && grow.bank <= 0
+            const noBank = own && !grow.mature && grow.bank <= 0
                 && !!flashcard && typeof flashcard.reviewCard === "function";
             const waterLabel = grow.mature ? "已成材"
-                : (grow.waterLeftToday <= 0 ? "浇水（今日已满）"
-                    : (grow.bank > 0 ? "浇水（今日可浇 " + grow.canWater + " 次）" : "没水了 · 复习这张卡"));
-            const water = h("button", "wf-btn wf-btn--primary", waterLabel);
+                : (grow.bank > 0 ? "次数浇水（可浇 " + grow.canWater + " 次）" : "没水了 · 复习这张卡");
+            const water = h("button", "wf-btn", waterLabel);
             water.type = "button";
             water.disabled = !(canWater || noBank);
             water.title = !own
                 ? "示例词表没有对应闪卡 —— 先种下自己的词"
                 : (grow.mature
                     ? "这棵树已经成材，不用再浇"
-                    : (grow.waterLeftToday <= 0
-                        ? "今天这棵树已浇满 " + grow.dailyWaterMax + " 次，明天再来"
-                        : (grow.bank > 0
-                            ? "消耗一次浇水次数给这棵树浇水；每天最多浇 " + grow.dailyWaterMax
-                              + " 次，次数在思源闪卡每次复习后获得（每天最多攒 " + grow.dailyBankMax + " 次）"
-                            : "没有可浇水次数 —— 点这里打开思源闪卡复习，第一张就是这棵树对应的卡；"
-                              + "评一次就攒一次（每天最多攒 " + grow.dailyBankMax + " 次）")));
+                    : (grow.bank > 0
+                        ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡每次复习后获得，没有上限"
+                        : "没有可浇水次数 —— 点这里打开思源闪卡复习，第一张就是这棵树对应的卡；"
+                          + "评一次就攒一次（同时也攒施肥次数），次数没有上限"));
             /* 钉卡入口：打开原生复习并把这棵树对应的卡顶到第一位；失败时按原因给提示。 */
             const reviewThisCard = () => {
                 if (!flashcard || typeof flashcard.reviewCard !== "function") {
@@ -705,13 +811,24 @@ const createPanel = (ctx) => {
                     if (r && r.ok) {
                         return;
                     }
+                    /* 强化会话仍按卡片状态过滤：这张卡被暂停/埋藏/搁置时会开出空会话，
+                       sync 预检后在这里给出可操作的提示，而不是让用户对着空页面发懵。 */
+                    const tips = {
+                        off: "还没接入闪卡",
+                        nocard: "这张词卡还没做成闪卡 —— 稍等自动制卡后再试",
+                        deck: "还没建好词林卡包",
+                        noopen: "请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习",
+                        /* 卡还在，只是被闪卡状态挡住 —— 告诉用户去哪里恢复。 */
+                        inactive: "这张卡目前在闪卡里处于暂停 / 埋藏 / 搁置状态，复习取不到它。"
+                            + "请到闪卡管理里恢复这张卡（取消暂停 / 埋藏 / 搁置）后再点本按钮；"
+                            + "或点「复习全部闪卡」用其它卡攒浇水次数。",
+                        /* 卡在闪卡里取不到（稍后编辑 / 冲突 / 未生成）—— 同样说清楚。 */
+                        none: "这张卡当前无法进入复习（可能被标为稍后编辑、有冲突或还没生成好）。"
+                            + "请到闪卡管理里检查这张卡；或点「复习全部闪卡」用其它卡攒浇水次数。",
+                    };
                     const tip = !r ? "打开闪卡复习失败"
-                        : (r.reason === "off" ? "还没接入闪卡"
-                            : (r.reason === "nocard" ? "这张词卡还没做成闪卡 —— 稍等自动制卡后再试"
-                                : (r.reason === "deck" ? "还没建好词林卡包"
-                                    : (r.reason === "noopen" ? "请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习"
-                                        : (r.message || "打开闪卡复习失败")))));
-                    showMessage(tip, 5000, "info");
+                        : (tips[r.reason] || r.message || "打开闪卡复习失败");
+                    showMessage(tip, 8000, "info");
                 }).catch((e) => showMessage("打开闪卡复习失败：" + e.message, 6000, "error"));
             };
             water.addEventListener("click", () => {
@@ -723,9 +840,7 @@ const createPanel = (ctx) => {
                 const r = flashcard && flashcard.useWater(card.id);
                 if (!r || !r.counted) {
                     const tip = r && r.reason === "mature" ? "这棵树已经成材"
-                        : (r && r.reason === "today"
-                            ? "今天这棵树已浇满 " + grow.dailyWaterMax + " 次，明天再来"
-                            : "没有可浇水次数，先去闪卡复习攒次数（每天最多攒 " + grow.dailyBankMax + " 次）");
+                        : "没有可浇水次数，先去闪卡复习攒次数";
                     showMessage(tip, 5000, "info");
                     return;
                 }
@@ -740,9 +855,8 @@ const createPanel = (ctx) => {
             go.type = "button";
             go.disabled = !own;
             go.title = own
-                ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数（每卡每天最多 "
-                  + grow.dailyBankMax + " 次、最多囤 " + grow.bankCap + " 次），每天最多浇 "
-                  + grow.dailyWaterMax + " 次。简单/良好让树更省水，困难/重试让它更渴、需要更多复习"
+                ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数和一次施肥次数，"
+                  + "都没有上限，想浇几次 / 施几次由你决定。简单/良好让树更省水，困难/重试让它更渴"
                 : "示例词表没有对应闪卡 —— 先种下自己的词";
             go.addEventListener("click", () => {
                 if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {
@@ -758,23 +872,36 @@ const createPanel = (ctx) => {
             });
             actions.appendChild(go);
 
-            /* 施肥 = 词林自己出题（填空 / 选择），答对一次施一次肥；浇水进度未满则先提示浇水。 */
-            const fert = h("button", "wf-btn", grow.mature ? "已施肥满" : "做题施肥");
+            /* 施肥 = 消耗闪卡评分攒的施肥次数；浇水进度未满则先提示浇水，次数用完提示去闪卡攒。 */
+            const canFert = own && !grow.mature && grow.unlocked && grow.fertBank > 0 && !!flashcard;
+            const fert = h("button", "wf-btn", grow.mature ? "已施肥满"
+                : ("施肥（可施 " + grow.fertBank + " 次）"));
             fert.type = "button";
-            fert.disabled = !own || grow.mature || !grow.unlocked;
+            fert.disabled = !canFert;
             fert.title = !own
                 ? "示例词表不能施肥 —— 先种下自己的词"
                 : (grow.mature
                     ? "这棵树已经成材"
-                    : (grow.unlocked
-                        ? "用词林的填空题复习，答对一次给这棵树施一次肥"
-                        : "先用闪卡攒次数、把这棵树浇满 " + grow.waterNeed + " 次水，才解锁施肥"));
+                    : (!grow.unlocked
+                        ? "先把这棵树浇满 " + grow.waterNeed + " 次水，才解锁施肥"
+                        : (grow.fertBank > 0
+                            ? "消耗一次施肥次数给这棵树施肥；次数在思源闪卡每次复习后获得，没有上限"
+                            : "没有施肥次数了 —— 去闪卡复习攒次数，评一次就攒一次")));
             fert.addEventListener("click", () => {
                 if (!grow.unlocked) {
-                    showMessage("先去闪卡攒次数、把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");
+                    showMessage("先把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");
                     return;
                 }
-                startReview(card, "fert");
+                const r = flashcard && flashcard.useFert(card.id);
+                if (!r || !r.counted) {
+                    const tip = r && r.reason === "empty" ? "没有施肥次数了，去闪卡复习攒次数"
+                        : (r && r.reason === "need-water" ? "先把这棵树浇满水才能施肥" : "这棵树已经成材");
+                    showMessage(tip, 5000, "info");
+                    return;
+                }
+                if (r.leveled) {
+                    showMessage("这棵树长成了「" + growth.stageName(r.card && r.card.grow) + "」！", 4000, "info");
+                }
             });
             actions.appendChild(fert);
         } else {
@@ -831,7 +958,7 @@ const createPanel = (ctx) => {
         render();
     };
 
-    /** 提交答案：闪卡模式下施肥走 growth（做题答对才计数）；legacy 才用 srs.applyReview()。 */
+    /** 提交答案：闪卡模式下答题走 quizWater（答对立刻浇水，每天 3 次）；legacy 才用 srs.applyReview()。 */
     const submitReview = async (rating) => {
         if (!review || review.result) {
             return;
@@ -845,8 +972,8 @@ const createPanel = (ctx) => {
         }
         const right = rating >= srs.RATE.HAZY;
         if (fcOn() && flashcard) {
-            /* 双轨：词林做题 = 施肥。答题结果与成长回执都从 recordQuiz 拿。 */
-            const r = flashcard.recordQuiz(card.id, right, {quiet: true}) || {};
+            /* 答题浇水：答对立刻 water +1（每天最多 3 次），答错不浇不占名额。 */
+            const r = flashcard.quizWater(card.id, right, {quiet: true}) || {};
             review.result = {
                 effective: !!r.counted,
                 counted: !!r.counted,
@@ -863,7 +990,7 @@ const createPanel = (ctx) => {
             review.picked = rating;
             render();
             if (mode === "review" && right) {
-                playFx("fert", null, {grow: true});
+                playFx("water", null, {grow: true});
             }
             return;
         }
@@ -907,7 +1034,7 @@ const createPanel = (ctx) => {
         const box = h("div", "wf-quiz");
         box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));
         box.appendChild(h("div", "wf-quiz-note", fcOn()
-            ? "做题答对施一次肥，攒够浇水 + 施肥才长到下一阶段；答错不惩罚。"
+            ? "答对立刻给这棵树浇水，每天最多浇对 3 次；答错不浇、也不占名额。"
             : "答对才让树变化。"));
 
         if (review.result) {
@@ -1057,11 +1184,11 @@ const createPanel = (ctx) => {
                 return "浇水与施肥都攒够了 —— 这棵树长成了「" + (out.card ? out.card.stage : "下一阶段") + "」！";
             }
             if (!out.counted) {
-                return e.reason === "need-water"
-                    ? "先用闪卡攒次数、把这棵树浇满 " + e.waterNeed + " 次水，才能施肥 —— 这次先记下这份努力。"
-                    : "今天这一项已经做过了，明天再来 —— 树今天不会变。";
+                return out.reason === "today"
+                    ? "今天的答题浇水已经浇满 3 次了，明天再来 —— 还可以用闪卡攒的次数继续浇。"
+                    : "这次没答对，不浇水、也不占今天的 3 次名额 —— 再想想。";
             }
-            return "答对了 —— 施肥 +1，攒够就会长到下一阶段。";
+            return "答对了 —— 浇水 +1，攒够水就能解锁施肥。";
         }
         if (!out.effective) {
             return out.reason === "today"

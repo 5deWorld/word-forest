@@ -98,24 +98,26 @@ const isEffective = (x, today) => {
 /* ---------- S → 阶段 / 叶量 ---------- */
 
 /*
- * 阶段阈值对齐 §6.1 的「学会 / 掌握」：S ≥ 7 学会（小树），S ≥ 30 掌握。
- * 方案里真正的「成材」要 S ≥ 120 且过验收三 —— MVP 没有验收门（§16 先不做），
- * 这里先让 S ≥ 30 落到「成材」这一档，好让阶段看得出推进；
- * 验收门落地后应改为**验收驱动**，阶段不再由 S 自动升。
+ * 阶段与叶量档位一一对应，共用同一套 S 阈值：
+ * 发芽 zero / 幼苗 sparse / 小树 normal / 大树 dense / 成材 full。
  */
-const STAGE_SAPLING = 7;
-const STAGE_MASTERED = 30;
+const TIER_SPARSE = 3;
+const TIER_NORMAL = 7;
+const TIER_DENSE = 30;
 
 const stageOf = (x) => {
     const r = srsOf(x);
     if (!r.reps) {
         return "发芽";
     }
-    if (r.s < STAGE_SAPLING) {
+    if (r.s < TIER_SPARSE) {
         return "幼苗";
     }
-    if (r.s < STAGE_MASTERED) {
+    if (r.s < TIER_NORMAL) {
         return "小树";
+    }
+    if (r.s < TIER_DENSE) {
+        return "大树";
     }
     return "成材";
 };
@@ -125,13 +127,13 @@ const leafTierOf = (x) => {
     if (!r.reps) {
         return "zero";
     }
-    if (r.s < 3) {
+    if (r.s < TIER_SPARSE) {
         return "sparse";
     }
-    if (r.s < STAGE_SAPLING) {
+    if (r.s < TIER_NORMAL) {
         return "normal";
     }
-    if (r.s < STAGE_MASTERED) {
+    if (r.s < TIER_DENSE) {
         return "dense";
     }
     return "full";
@@ -140,7 +142,7 @@ const leafTierOf = (x) => {
 /* ---------- 结算一次复习 ---------- */
 
 /** 阶段 / 叶量的先后顺序：用来判断一次复习让树「长了」还是「掉了」。 */
-const STAGE_ORDER = {发芽: 0, 幼苗: 1, 小树: 2, 成材: 3};
+const STAGE_ORDER = {发芽: 0, 幼苗: 1, 小树: 2, 大树: 3, 成材: 4};
 const LEAF_ORDER = {zero: 0, sparse: 1, normal: 2, dense: 3, full: 4};
 
 /** 自评三档：记得 / 模糊 / 忘了。认识题只有对（3）错（1）。 */

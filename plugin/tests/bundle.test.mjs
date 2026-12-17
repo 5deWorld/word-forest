@@ -301,6 +301,10 @@ check("3.9.0 V2：订阅评分事件 + 用强化会话直接打开这一张卡�
         if (url === "/api/flashcard/getMigrationStatus") {
             return {code: 0, data: {state: "Active"}};
         }
+        /* V2 预检：这张卡正常可复习，别让强化会话因空结果被拦下。 */
+        if (url === "/api/flashcard/queryCards") {
+            return {code: 0, data: {cards: [{card: {id: "card1"}}]}};
+        }
         if (url === "/api/riff/getRiffDecks") {
             return {code: 0, data: [{id: "deck1", name: "词林"}]};
         }

@@ -119,6 +119,73 @@ check("buildStand：林分视图不生成单词文字标签", () => {
     assert(Array.isArray(m.labels) && m.labels.length === 0, "labels 应为空（单词靠悬停/详情查看）");
 });
 
+/* ---------- 落影 ---------- */
+
+check("阴影：发芽阶段收窄，幼苗及以上保持原尺寸", () => {
+    const cases = [
+        ["发芽", "zero", true],
+        ["幼苗", "sparse", false],
+        ["小树", "normal", false],
+        ["大树", "dense", false],
+        ["成材", "full", false],
+    ];
+    cases.forEach(([stage, leafTier, sprout]) => {
+        const c = emptyCard("shadow-" + stage, "doc-shadow-" + stage);
+        c.stage = stage;
+        c.leafTier = leafTier;
+        const m = buildStand([c], {
+            width: 720, autoPage: false, pageSize: 1, page: 1,
+            aerial: false, lod: false, mycelium: false,
+        });
+        const shadow = m.trees[0].prims.find((p) => p.k === "shadow");
+        assert(shadow, stage + " 缺阴影");
+        assert(shadow.sprout === sprout, stage + " 的发芽标记不对");
+        const k = sprout ? 0.35 : 1;
+        assert(Math.abs(shadow.rx - 22 * k) < 1e-9, stage + " 阴影半宽不对：" + shadow.rx);
+        assert(Math.abs(shadow.ry - 4.5 * k) < 1e-9, stage + " 阴影半高不对：" + shadow.ry);
+    });
+});
+
+check("阴影：大量发芽时落影互不重叠", () => {
+    /* 回归：发芽只有种子 + 两片子叶，原先仍按成树的 22 × 4.5 画阴影，
+       683 棵新卡挤在一页时阴影会互相叠成黑带。 */
+    const many = [];
+    for (let i = 0; i < 683; i++) {
+        const c = emptyCard("sprout" + i, "doc-sprout-" + i);
+        c.stage = "发芽";
+        c.leafTier = "zero";
+        many.push(c);
+    }
+    const m = buildStand(many, {
+        width: 720, height: 700, autoPage: true, page: 1,
+        aerial: false, lod: true, mycelium: false,
+    });
+    assert(m.trees.length === many.length, "测试应把 683 棵发芽全部排进一页，实际 " + m.trees.length);
+
+    const shadows = m.trees.map((t) => {
+        const s = t.prims.find((p) => p.k === "shadow");
+        return {x: t.x, y: t.y + 2 * t.scale, rx: s.rx * t.scale, ry: s.ry * t.scale};
+    });
+    let overlaps = 0;
+    for (let i = 0; i < shadows.length; i++) {
+        for (let j = i + 1; j < shadows.length; j++) {
+            const a = shadows[i];
+            const b = shadows[j];
+            /* 两个轴对齐椭圆是否相交：归一化中心距 < 1 即相交 */
+            const q = ((a.x - b.x) / (a.rx + b.rx)) ** 2 + ((a.y - b.y) / (a.ry + b.ry)) ** 2;
+            if (q < 1) {
+                overlaps++;
+            }
+        }
+    }
+    assert(overlaps === 0, "发芽阴影仍有 " + overlaps + " 处重叠");
+
+    const avgShadow = shadows.reduce((a, s) => a + 2 * s.rx, 0) / shadows.length;
+    const avgCrown = m.trees.reduce((a, t) => a + (t.bounds.maxX - t.bounds.minX) * t.scale, 0) / m.trees.length;
+    assert(avgShadow < avgCrown * 0.6,
+        "发芽阴影应明显窄于植株包围盒：阴影 " + avgShadow.toFixed(1) + "px / 冠宽 " + avgCrown.toFixed(1) + "px");
+});
+
 check("buildStand：确定性（同输入必同输出）", () => {
     const a = stable(buildStand(cards, base));
     const b = stable(buildStand(cards, base));
