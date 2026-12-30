@@ -166,11 +166,18 @@ const setup = () => {
     };
 
     const fx = [];
+    let animatedFx = false;
+    let fxDone = null;
     const panel = {
-        flashFx: (a) => {
+        flashFx: (a, opts) => {
             if (a) {
                 fx.push(["fx", a]);
+                if (animatedFx) {
+                    fxDone = opts && opts.onDone;
+                    return true;
+                }
             }
+            return false;
         },
         onProjection: () => fx.push(["render"]),
     };
@@ -185,7 +192,18 @@ const setup = () => {
             calls.push("openTab:" + JSON.stringify(opts));
         },
     });
-    return {store, api, sync, calls, fx, setDay: (d) => { currentDay = d; }};
+    return {
+        store, api, sync, calls, fx,
+        setDay: (d) => { currentDay = d; },
+        setAnimatedFx: (v) => { animatedFx = !!v; },
+        finishFx: () => {
+            const done = fxDone;
+            fxDone = null;
+            if (done) {
+                done();
+            }
+        },
+    };
 };
 
 await test("默认已是 flashcard 模式（接入必选，不是 legacy）", async () => {
@@ -731,6 +749,26 @@ await test("V2 下「复习全部闪卡」仍按卡包到期队列打开，不�
     const opened = JSON.parse(calls.find((c) => c.startsWith("openTab:")).slice("openTab:".length));
     eq(opened.card.reviewMode, undefined, "普通会话（受排期额度约束是符合预期的）");
     eq(sync.takePin(), null, "不钉卡");
+    sync.destroy();
+});
+
+await test("施肥升级：先播动画，落点后再重绘与播报长成新阶段", async () => {
+    const {store, sync, fx, setAnimatedFx, finishFx} = setup();
+    await sync.bind({notify: false});
+    setAnimatedFx(true);
+    /* 浇水已满足发芽→幼苗门槛，只差这一次施肥。 */
+    const g = store.data.cards[ID].grow;
+    g.water = 3;
+    g.fertBank = 1;
+    fx.length = 0;
+    const r = sync.useFert(ID, {
+        onLeveled: () => fx.push(["leveled", "幼苗"]),
+    });
+    eq(r.leveled, true, "数据上已升级");
+    eq(JSON.stringify(fx), JSON.stringify([["fx", "fert"]]), "此刻只播了动画，树还没重绘");
+    finishFx();
+    eq(JSON.stringify(fx), JSON.stringify([["fx", "fert"], ["render"], ["leveled", "幼苗"]]),
+        "动画结束后才重绘并播报");
     sync.destroy();
 });
 

@@ -308,7 +308,7 @@ const createPanel = (ctx) => {
      */
     const playFx = (kind, out, opts) => {
         if (!fxLayer || !stage) {
-            return;
+            return false;
         }
         clearFx();
         const isFert = kind === "fert";
@@ -372,23 +372,34 @@ const createPanel = (ctx) => {
         land.style.animationDelay = (isFert ? "1.05" : "1.0") + "s";
         fxLayer.appendChild(land);
 
+        /* 动画播完后清理并回调：sync.js 把重绘挂在这里，让「先施肥/浇水，再长成下一阶段」
+           的视觉顺序成立（drawTree 会 clearFx，若在动画中途重绘会把动画抹掉）。 */
         const mine = fxSeq;
+        /* 工具倾倒 1.95s、落点反馈最晚 1.85s，等它们全部收尾再重绘，避免动画被截断。 */
+        const doneMs = 1950;
         fxTimer = setTimeout(() => {
             if (mine === fxSeq) {
                 clearFx();
+                stage.classList.remove("wf-fx--water", "wf-fx--fert", "wf-fx--grow", "wf-fx--wilt");
+                if (opts && typeof opts.onDone === "function") {
+                    opts.onDone();
+                }
             }
-        }, 2400);
+        }, doneMs);
+        return true;
     };
 
     /**
      * 闪卡事件回传后的动画钩子。
      * water / fert 播正向动画；again 传进来的是 null —— 重试是努力，不播掉叶。
      * 动画仍然纯视觉，不碰 card / srs / fc，状态早在 sync.js 里回查快照算完了。
+     * 返回是否真的播了动画，没播时调用方应立刻重绘。
      */
-    const flashFx = (action) => {
+    const flashFx = (action, opts) => {
         if (action === "water" || action === "fert") {
-            playFx(action, null, {grow: true});
+            return playFx(action, null, Object.assign({grow: true}, opts || {}));
         }
+        return false;
     };
 
     /** 闪卡投影写回后的重绘钩子。 */
@@ -790,6 +801,7 @@ const createPanel = (ctx) => {
         actions.appendChild(back);
 
         const own = cards().source === "garden";
+        let reinforceHint = null;
         if (fcOn()) {
             /* 两条浇水路：① 答题浇水（词林出题，答对立刻浇，每天 3 次）；
                ② 次数浇水（消耗闪卡攒的次数，无上限）。施肥消耗闪卡攒的施肥次数。 */
@@ -815,7 +827,8 @@ const createPanel = (ctx) => {
             const noBank = own && !grow.mature && grow.bank <= 0
                 && !!flashcard && typeof flashcard.reviewCard === "function";
             const waterLabel = grow.mature ? "已成材"
-                : (grow.bank > 0 ? "次数浇水（可浇 " + grow.canWater + " 次）" : "没水了 · 复习这张卡");
+                : (grow.bank > 0 ? "次数浇水（可浇 " + grow.canWater + " 次）"
+                    : "没水了 · 复习这张卡（送浇水+施肥次数）");
             const water = h("button", "wf-btn", waterLabel);
             water.type = "button";
             water.disabled = !(canWater || noBank);
@@ -825,8 +838,8 @@ const createPanel = (ctx) => {
                     ? "这棵树已经成材，不用再浇"
                     : (grow.bank > 0
                         ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡每次复习后获得，没有上限"
-                        : "没有可浇水次数 —— 点这里打开思源闪卡复习，第一张就是这棵树对应的卡；"
-                          + "评一次就攒一次（同时也攒施肥次数），次数没有上限"));
+                        : "没有可浇水次数 —— 点这里打开思源闪卡强化复习，只复习这一张卡；"
+                          + "每次评分同时送 1 次浇水次数 + 1 次施肥次数，两种次数都没有上限"));
             /* 钉卡入口：打开原生复习并把这棵树对应的卡顶到第一位；失败时按原因给提示。 */
             const reviewThisCard = () => {
                 if (!flashcard || typeof flashcard.reviewCard !== "function") {
@@ -862,16 +875,16 @@ const createPanel = (ctx) => {
                     reviewThisCard();
                     return;
                 }
-                /* sync 默认会先重绘（onProjection）再播动画（flashFx），顺序已保证。 */
-                const r = flashcard && flashcard.useWater(card.id);
+                /* sync 先播水壶动画，落点后再重绘；升级播报也跟着重绘一起出现。 */
+                const r = flashcard && flashcard.useWater(card.id, {
+                    onLeveled: () => showMessage(
+                        "这棵树长成了「" + growth.stageName(r && r.card && r.card.grow) + "」！", 4000, "info"),
+                });
                 if (!r || !r.counted) {
                     const tip = r && r.reason === "mature" ? "这棵树已经成材"
                         : "没有可浇水次数，先去闪卡复习攒次数";
                     showMessage(tip, 5000, "info");
                     return;
-                }
-                if (r.leveled) {
-                    showMessage("这棵树长成了「" + growth.stageName(r.card && r.card.grow) + "」！", 4000, "info");
                 }
             });
             actions.appendChild(water);
@@ -918,18 +931,23 @@ const createPanel = (ctx) => {
                     showMessage("先把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");
                     return;
                 }
-                const r = flashcard && flashcard.useFert(card.id);
+                const r = flashcard && flashcard.useFert(card.id, {
+                    onLeveled: () => showMessage(
+                        "这棵树长成了「" + growth.stageName(r && r.card && r.card.grow) + "」！", 4000, "info"),
+                });
                 if (!r || !r.counted) {
                     const tip = r && r.reason === "empty" ? "没有施肥次数了，去闪卡复习攒次数"
                         : (r && r.reason === "need-water" ? "先把这棵树浇满水才能施肥" : "这棵树已经成材");
                     showMessage(tip, 5000, "info");
                     return;
                 }
-                if (r.leveled) {
-                    showMessage("这棵树长成了「" + growth.stageName(r.card && r.card.grow) + "」！", 4000, "info");
-                }
             });
             actions.appendChild(fert);
+            if (noBank) {
+                /* 强化复习的回报直接写在界面上，不用悬停才能看到。 */
+                reinforceHint = h("div", "wf-actions-note",
+                    "强化复习这张卡：每次评分同时送 1 次浇水次数 + 1 次施肥次数（无上限）");
+            }
         } else {
             /* 浇水 = 复习（legacy）。示例词表不是用户的词，不让浇。 */
             const st = srs.dueState(card, today());
@@ -958,6 +976,9 @@ const createPanel = (ctx) => {
             actions.appendChild(open);
         }
         infoEl.appendChild(actions);
+        if (reinforceHint) {
+            infoEl.appendChild(reinforceHint);
+        }
     };
 
     /* ---------- 浇水复习 ---------- */

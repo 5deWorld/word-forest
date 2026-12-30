@@ -62,7 +62,28 @@ const createSync = (ctx) => {
     const callPanel = (name, ...args) => {
         const p = panel();
         if (p && typeof p[name] === "function") {
-            p[name](...args);
+            return p[name](...args);
+        }
+        return null;
+    };
+
+    /**
+     * 浇水 / 施肥的视觉收尾：先播动画，等落点（水渍 / 养分渗入）播完再重绘树，
+     * 让用户看到「先浇/施肥，再长成下一阶段」。drawTree 会 clearFx，所以不能在
+     * 动画期间重绘，否则动画立刻被抹掉；没有动画层时立即重绘，保证数据可见。
+     * @param {"water"|"fert"} action
+     * @param {() => void} [after] 重绘时一并执行的提示（如升级播报）
+     */
+    const careFx = (action, after) => {
+        const finish = () => {
+            callPanel("onProjection");
+            if (typeof after === "function") {
+                after();
+            }
+        };
+        const animated = action && callPanel("flashFx", action, {onDone: finish});
+        if (!animated) {
+            finish();
         }
     };
 
@@ -411,9 +432,11 @@ const createSync = (ctx) => {
         store.data.cards[id] = outcome.card;
         addLedger("water");
         if (!opts || !opts.quiet) {
-            /* 先重绘再播动画：drawTree 会 clearFx，顺序反了动画会被立刻抹掉。 */
-            callPanel("onProjection");
-            callPanel("flashFx", "water");
+            careFx("water", () => {
+                if (outcome.leveled && opts && typeof opts.onLeveled === "function") {
+                    opts.onLeveled();
+                }
+            });
         }
         store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
         return {
@@ -449,10 +472,7 @@ const createSync = (ctx) => {
             addLedger("water");
         }
         if (!opts || !opts.quiet) {
-            callPanel("onProjection");
-            if (action) {
-                callPanel("flashFx", action);
-            }
+            careFx(action);
         }
         store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
         return {
@@ -485,8 +505,11 @@ const createSync = (ctx) => {
         store.data.cards[id] = outcome.card;
         addLedger("fert");
         if (!opts || !opts.quiet) {
-            callPanel("onProjection");
-            callPanel("flashFx", "fert");
+            careFx("fert", () => {
+                if (outcome.leveled && opts && typeof opts.onLeveled === "function") {
+                    opts.onLeveled();
+                }
+            });
         }
         store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
         return {

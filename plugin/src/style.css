@@ -34,6 +34,13 @@
     gap: 6px;
 }
 
+.wf-actions-note {
+    margin-top: 6px;
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--b3-theme-on-surface-light);
+}
+
 .wf-btn {
     padding: 3px 10px;
     border: 1px solid var(--b3-border-color);

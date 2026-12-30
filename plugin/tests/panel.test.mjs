@@ -1405,6 +1405,76 @@ await check("距下一阶段：林分悬停与单树详情直接显示还需浇�
     assert(textOf(rowOf("距下一阶段")).includes("已封顶"), "成材后应显示封顶");
 });
 
+await check("动画播完才回调重绘：先看到施肥/浇水，再看到长成下一阶段", async () => {
+    resetGarden();
+    const plugin = makePlugin();
+    const store = createStore(plugin);
+    await store.load();
+    store.data.garden = Object.assign({}, GARDEN);
+    const flashcard = {
+        isOn: () => true,
+        ensureBound: async () => ({added: 0}),
+        quizWater: () => ({counted: true, action: "water", reason: "ok", leveled: false}),
+        useWater: () => ({action: "water", counted: true, leveled: false}),
+        useFert: () => ({action: "fert", counted: true, reason: "ok", leveled: false}),
+    };
+    const panel = createPanel({store, app: {}, flashcard, today: T0});
+    const host = makeEl("div");
+    panel.mount(host);
+    await tick();
+
+    const timers = [];
+    const orig = globalThis.setTimeout;
+    globalThis.setTimeout = (fn, ms) => {
+        timers.push({fn, ms});
+        return 0;
+    };
+    let done = 0;
+    try {
+        eq(panel.flashFx("fert", {onDone: () => { done++; }}), true, "返回已播动画");
+        eq(done, 0, "动画进行中不能重绘（否则形态先变、动画被 clearFx 抹掉）");
+        const last = timers[timers.length - 1];
+        assert(last && last.ms >= 1500, "回调安排在落点养分渗入之后");
+        last.fn();
+        eq(done, 1, "动画结束后才触发重绘");
+        eq(byClass(host, "wf-fx-mote").length, 0, "重绘前会清掉粒子");
+    } finally {
+        globalThis.setTimeout = orig;
+    }
+});
+
+await check("详情：没水时写明强化复习同时送浇水次数与施肥次数", async () => {
+    resetGarden();
+    const plugin = makePlugin();
+    const store = createStore(plugin);
+    await store.load();
+    store.data.garden = Object.assign({}, GARDEN);
+    const flashcard = {
+        isOn: () => true,
+        ensureBound: async () => ({added: 0}),
+        quizWater: () => ({counted: true, action: "water", reason: "ok", leveled: false}),
+        useWater: () => ({action: "water", counted: true, leveled: false}),
+        useFert: () => ({action: "fert", counted: true, reason: "ok", leveled: false}),
+        reviewCard: async () => ({ok: true}),
+    };
+    const panel = createPanel({store, app: {}, flashcard, today: T0});
+    const host = makeEl("div");
+    panel.mount(host);
+    await tick();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    const hot = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
+    assert(hot, "林分里应有 analyze");
+    hot.click();
+    await tick();
+    assert(buttonByText(host, "没水了 · 复习这张卡（送浇水+施肥次数）"), "按钮文案写明送浇水+施肥次数");
+    const note = byClass(host, "wf-actions-note")[0];
+    assert(note && textOf(note).includes("强化复习"), "界面写明强化复习");
+    assert(textOf(note).includes("施肥次数"), "界面写明同时送施肥次数");
+});
+
 /* ------------------------------------------------------------------ */
 
 console.log("面板种下与浇水流程：" + pass + " 项通过，" + fails.length + " 项失败");
