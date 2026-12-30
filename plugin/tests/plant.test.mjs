@@ -4,7 +4,7 @@
  * 要守住的三条：
  *   · 预览不落盘 —— mergeCards 不改入参，面板在用户确认前不碰 store；
  *   · 重扫不丢记忆 —— 阶段 / 叶量 / 逾期 / 已摘果保留，形态参数用新解析的覆盖；
- *   · 园里删掉的卡随之移除，不留幽灵树。
+ *   · 园里删掉的卡随之移除，不留幽灵树（删词卡即删树）。
  *
  * 预览分组（previewGroups）用真实夹具跑出来的 stats 验证一遍，
  * 免得解析器那边字段一改、预览页悄悄显示成 0。
@@ -113,13 +113,12 @@ check("园里删掉的卡随之移除，不留幽灵树", () => {
     eq(Object.keys(r.cards), [ID_A], "结果里只剩 A");
 });
 
-check("keepRemoved：文档删掉的树连同记忆状态原样保留", () => {
+check("删词卡即删树：即使传了旧的 keepRemoved 也无用，树连同记忆一起移除", () => {
     const prev = {[ID_A]: planted(ID_A, "analyze"), [ID_B]: planted(ID_B, "analysis")};
     const r = PL.mergeCards(prev, {[ID_A]: scanned(ID_A, "analyze")}, {keepRemoved: true});
-    eq(r.removed, [ID_B], "仍要报告文档已删");
-    eq(Object.keys(r.cards).sort(), [ID_A, ID_B].sort(), "树不能消失");
-    eq(r.cards[ID_B].stage, prev[ID_B].stage, "复习阶段原样保留");
-    eq(r.cards[ID_B].pickedIdx, prev[ID_B].pickedIdx, "已摘果原样保留");
+    eq(r.removed, [ID_B], "报告文档已删");
+    eq(Object.keys(r.cards), [ID_A], "树要跟着移除");
+    eq(r.cards[ID_B], undefined, "被删的树不该留在结果里");
 });
 
 check("合并：新增 / 更新 / 保留 / 移除 各归各位", () => {

@@ -443,7 +443,7 @@ await check("监听修改：提示词卡变化，确认后更新形态但保留�
     eq(plugin.saves, 2, "确认后保存一次");
 });
 
-await check("监听删除：树保留不变，只弹一条说明", async () => {
+await check("监听删除：树立即移除并落盘，只弹一条说明", async () => {
     const {host, store, plugin, panel} = await mountPanel();
     store.data.garden = Object.assign({}, GARDEN);
     panel.render();
@@ -456,11 +456,27 @@ await check("监听删除：树保留不变，只弹一条说明", async () => {
     docs.splice(docs.findIndex((d) => d.id === D2), 1);
     await panel.onGardenChange([{kind: "delete", id: D2, ids: [D2]}]);
 
-    eq(Object.keys(store.data.cards).sort(), [D1, D2, D3].sort(), "删文档不该删树");
-    eq(store.data.cards[D2].stage, "成材", "树的状态不该变");
-    eq(plugin.saves, 1, "不该写盘");
+    eq(Object.keys(store.data.cards).sort(), [D1, D3].sort(), "删文档就该删树");
+    eq(store.data.cards[D2], undefined, "被删的树不该留在 store");
+    eq(plugin.saves, 2, "删除要立刻写盘一次");
     eq(byClass(host, "wf-badge--new").length, 0, "没有形态变化就不该提示确认");
-    assert(messages.some((m) => m.msg.includes("树保留不变")), "应告诉用户树留下了");
+    assert(messages.some((m) => m.msg.includes("树一并移除")), "应告诉用户树被移除了");
+});
+
+await check("监听删除：批量删多张、没种下的 ID 不误伤", async () => {
+    const {host, store, plugin, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+
+    await panel.onGardenChange([{kind: "delete", ids: [D1, D3, "not-planted"]}]);
+
+    eq(Object.keys(store.data.cards), [D2], "只删已种下的两张");
+    eq(plugin.saves, 2, "批量删除只写盘一次");
+    assert(messages.some((m) => m.msg.includes("2 张词卡已删除")), "提示应报实际删除数");
 });
 
 await check("扫描失败：报错、不写盘、回到林分", async () => {
@@ -533,7 +549,7 @@ await check("重扫：保留复习进度，只更新形态", async () => {
     eq(plugin.saves, 2, "两次确认各保存一次");
 });
 
-await check("重扫：文档删掉后树连同复习进度保留", async () => {
+await check("手动扫描：文档删掉的树在确认后移除", async () => {
     const {host, store, panel} = await mountPanel();
     store.data.garden = Object.assign({}, GARDEN);
     panel.render();
@@ -542,20 +558,20 @@ await check("重扫：文档删掉后树连同复习进度保留", async () => {
     buttonByText(host, "确认种下").click();
     await tick();
     eq(Object.keys(store.data.cards).length, 3, "先种 3 张");
-    store.data.cards[D2].stage = "成材";
-    store.data.cards[D2].pickedIdx = [1];
+    store.data.cards[D1].stage = "大树";
+    store.data.cards[D1].pickedIdx = [1];
 
-    /* 删掉 analysis 这张卡 */
-    docs.splice(docs.findIndex((d) => d.id === D2), 1);
+    /* 删掉 analyze 这张卡（插件没运行时删的，只能靠手动扫描发现） */
+    docs.splice(docs.findIndex((d) => d.id === D1), 1);
     buttonByText(host, "扫描预览").click();
     await tick();
-    assert(textOf(byClass(host, "wf-preview")[0]).includes("园里已删（树保留）"), "预览应说明树会留下");
+    assert(textOf(byClass(host, "wf-preview")[0]).includes("园里已删（树将移除）"), "预览应说明树会移除");
     buttonByText(host, "确认种下").click();
     await tick();
 
-    eq(Object.keys(store.data.cards).sort(), [D1, D2, D3].sort(), "analysis 的树应保留");
-    eq(store.data.cards[D2].stage, "成材", "复习阶段应保留");
-    eq(store.data.cards[D2].pickedIdx, [1], "已摘果应保留");
+    eq(Object.keys(store.data.cards).sort(), [D2, D3].sort(), "analyze 的树应移除");
+    eq(store.data.cards[D1], undefined, "被删的树不该留在 store");
+    eq(store.data.cards[D2].stage, "发芽", "其它树照常保留");
 });
 
 await check("详情：种下后能看到解析出来的释义", async () => {

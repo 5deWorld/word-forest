@@ -1266,7 +1266,7 @@ const createPanel = (ctx) => {
             pending = {
                 garden: g,
                 result,
-                merged: mergeCards(store.data.cards, result.cards, {keepRemoved: true}),
+                merged: mergeCards(store.data.cards, result.cards),
                 at: Date.now(),
             };
             newHint = null;
@@ -1309,7 +1309,7 @@ const createPanel = (ctx) => {
         detailCard = null;
         render();
         showMessage("新种下 " + merged.added.length + " 棵（园内共 " + n + " 棵"
-            + " · 形态有变 " + merged.updated.length + " · 园里已删（树保留）" + merged.removed.length + "）", 5000, "info");
+            + " · 形态有变 " + merged.updated.length + " · 园里已删（树已移除）" + merged.removed.length + "）", 5000, "info");
 
         /* 接入闪卡是必选项：种下后立刻把新词卡做成思源闪卡，不等用户点按钮。 */
         if (flashcard && merged.added.length) {
@@ -1328,39 +1328,81 @@ const createPanel = (ctx) => {
     };
 
     /**
-     * 监听到新增 / 修改 / 删除：后台重扫一遍，真有形态变化才停在 pending 里提示。
-     * 删除绝不移除树 —— mergeCards 用 keepRemoved，删掉的卡连同记忆状态原样保留。
-     * 这里也不自动写 store —— 和手动扫描同一条规则：提示 → 预览 → 点「确认种下」才落盘。
+     * 监听到新增 / 修改 / 删除：
+     *   · 删除是确定信号（watch 已按已种下的 ID 过滤）→ 立刻删树并落盘，不等确认；
+     *   · 新增 / 修改 → 后台重扫，真有形态变化才停在 pending 里提示确认。
      */
     const onGardenChange = async (events) => {
-        if (!root || autoScanning || !events || !events.length) {
+        if (!root || !events || !events.length) {
             return;
         }
+
+        /* 1) 删除：词卡没了，树也没了。不依赖重扫、不弹确认，直接删并保存。 */
+        const deleteIds = new Set();
+        events.forEach((e) => {
+            if (!e || e.kind !== "delete") {
+                return;
+            }
+            (e.ids || (e.id ? [e.id] : [])).forEach((id) => deleteIds.add(String(id)));
+        });
+        const gone = [];
+        deleteIds.forEach((id) => {
+            if (store.data.cards[id]) {
+                delete store.data.cards[id];
+                gone.push(id);
+            }
+        });
+        if (gone.length) {
+            let saved = true;
+            try {
+                await store.save();
+            } catch (e) {
+                saved = false;
+                showMessage("保存失败：" + e.message, 6000, "error");
+            }
+            /* 预览 / 详情 / 复习里还留着被删的树，一并清掉，免得确认时复活或点开空卡。 */
+            if (pending && pending.merged && pending.merged.cards) {
+                gone.forEach((id) => {
+                    delete pending.merged.cards[id];
+                });
+            }
+            if (detailCard && deleteIds.has(detailCard.id)) {
+                detailCard = null;
+                mode = "stand";
+            }
+            if (review && deleteIds.has(review.cardId)) {
+                review = null;
+                mode = "stand";
+            }
+            render();
+            if (saved) {
+                showMessage("词林：" + gone.length + " 张词卡已删除，对应的树一并移除", 4000, "info");
+            }
+        }
+
+        /* 2) 新增 / 修改：照旧后台重扫 → 预览 → 点「确认种下」才写 store。 */
         const g = store.data.garden;
         /* 已有待确认结果（可能是用户自己扫出来的）就不覆盖；正在看预览更不打扰。 */
-        if (!g || pending || mode === "preview") {
+        if (!g || autoScanning || pending || mode === "preview") {
+            return;
+        }
+        const rest = events.filter((e) => e && e.kind !== "delete");
+        if (!rest.length) {
             return;
         }
         autoScanning = true;
         try {
             const result = await scanGarden(g.notebook, g.path);
-            const merged = mergeCards(store.data.cards, result.cards, {keepRemoved: true});
+            const merged = mergeCards(store.data.cards, result.cards);
             const ids = new Set();
-            events.forEach((e) => {
-                if (!e) {
-                    return;
-                }
+            rest.forEach((e) => {
                 (e.ids || (e.id ? [e.id] : [])).forEach((id) => ids.add(String(id)));
             });
-            const hasCreate = events.some((e) => e && e.kind === "create");
-            const hasDelete = events.some((e) => e && e.kind === "delete");
+            const hasCreate = rest.some((e) => e && e.kind === "create");
             /* 首次扫描时 merged.added 是整片园 —— 提示里只报这次事件新建的那几张。 */
             const added = ids.size ? merged.added.filter((id) => ids.has(id)) : merged.added;
             const changed = added.concat(merged.updated);
             if (!changed.length) {
-                if (hasDelete) {
-                    showMessage("词林：词卡已删除，对应的树保留不变", 4000, "info");
-                }
                 return;     // 分组 / 空文档，或只是没改到形态
             }
             const onlyNew = hasCreate && !merged.updated.length && changed.length === added.length;
@@ -1437,10 +1479,10 @@ const createPanel = (ctx) => {
                 ["新增", merged.added.length],
                 ["形态有变", merged.updated.length],
                 ["原样保留", merged.kept.length],
-                ["园里已删（树保留）", merged.removed.length],
+                ["园里已删（树将移除）", merged.removed.length],
             ]));
             box.appendChild(h("div", "wf-preview-note",
-                "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；文档删掉后这棵树也留着。"));
+                "复习进度（阶段 / 叶量 / 逾期 / 已摘果）保留，只更新形态参数；园里删掉的文档，其树会一并移除。"));
             previewEl.appendChild(box);
         }
 
@@ -1466,14 +1508,14 @@ const createPanel = (ctx) => {
         }
 
         const actions = h("div", "wf-actions");
-        /* 主数字只报未播种的新卡。没有新卡但形态有变时仍要能确认（否则监听到的修改落不了盘），
-           这时文案写明「只更新、不新种」，按钮文案仍以「确认种下 0 棵」开头保持可预期。 */
+        /* 主数字只报未播种的新卡。没有新卡但形态有变 / 有删卡时仍要能确认（否则变更落不了盘），
+           这时文案写明「只更新 / 移除、不新种」，按钮文案仍以「确认种下 0 棵」开头保持可预期。 */
         const changes = merged.updated.length + merged.removed.length;
         let okLabel;
         if (toPlant > 0) {
             okLabel = "确认种下 " + toPlant + " 棵";
         } else if (changes > 0) {
-            okLabel = "确认种下 0 棵（只更新 " + changes + " 处）";
+            okLabel = "确认种下 0 棵（只更新 / 移除 " + changes + " 处）";
         } else {
             okLabel = "没有新词可种";
         }
