@@ -68,7 +68,7 @@ const migrate = (saved) => {
     }
     /* v1 → v2：补空复习记录；v2 → v3：补闪卡投影；v3 → v4：补双轨成长字段；
        v4 → v5：攒次数 / 浇水从「同日只一次」改为「当日计数」（只作展示，次数无上限）。
-       迁移按 newGrow() 的字段列表补缺，后续新增字段（fertBank / quizDay / quizToday）
+       迁移按 newGrow() 的字段列表补缺，后续新增字段（fertBank / quizDay / quizToday / fertEarnDay / fertEarnToday）
        也自动补上，无需再升版本。只补缺，不动已有值 —— 老用户的进度一个字节都不能丢。 */
     const d = new Date();
     const localToday = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");

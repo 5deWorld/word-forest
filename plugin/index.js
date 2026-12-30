@@ -142,6 +142,21 @@
                 query,        
                 options: options || {},        
             }),        
+                
+            /**        
+             * 3.9.0 起：列出闪卡实体（reviewSet / card / source 等）。        
+             * → {entities: [{entityType, entityID, revisionID, updatedAt, deleted, payload}], total}        
+             */        
+            listFlashcardEntities: (entityType, options) => post("/api/flashcard/listEntities", {        
+                entityType,        
+                options: options || {},        
+            }),        
+                
+            /** 3.9.0 起：原子提交闪卡实体变更（带 expectedRevisionID 防并发覆盖）。 */        
+            mutateFlashcardEntities: (operationID, mutations) => post("/api/flashcard/mutateEntities", {        
+                operationID,        
+                mutations,        
+            }),        
         };
     };
 
@@ -191,6 +206,15 @@
         
         /** 叶量五档（方案 §8.1）：零 / 稀疏 / 正常 / 茂密 / 满冠。不用「10 片叶」这种伪精度。 */
         const LEAF_TIER = {zero: 0, sparse: 0.25, normal: 0.5, dense: 0.75, full: 1};
+        
+        /** 挂果门槛：长成「大树」及以后才显示果子，发芽 / 幼苗 / 小树只长枝叶。 */
+        const FRUIT_FROM_STAGE = "大树";
+        const STAGE_ORDER = core.STAGES.map((s) => s.name);
+        const FRUIT_FROM_INDEX = STAGE_ORDER.indexOf(FRUIT_FROM_STAGE);
+        const hasFruit = (stage) => {
+            const i = STAGE_ORDER.indexOf(stage);
+            return i >= 0 && i >= FRUIT_FROM_INDEX;
+        };
         
         /** 生长阶段 → growth（取值表来自原型 core.STAGES，保持两边一致）。 */
         const STAGE_GROWTH = {};
@@ -274,7 +298,7 @@
                 graft: card.graft > 0 ? 1 : 0,
                 graftLeaf: card.graftLeaf || "broad",
                 tone: core.affixTone(affixFam),
-                fruits: Math.max(0, card.refs | 0),
+                fruits: hasFruit(card.stage) ? Math.max(0, card.refs | 0) : 0,
                 picked: (card.pickedIdx || []).length,
                 pickedIdx: (card.pickedIdx || []).slice(),
                 formsNoun: card.fn | 0,
@@ -330,6 +354,8 @@
             AFFIX_TO_FAMILY,
             LEAF_TIER,
             STAGE_GROWTH,
+            FRUIT_FROM_STAGE,
+            hasFruit,
             emptyCard,
             cardToParams,
             sampleCards,
@@ -2666,21 +2692,25 @@
         /**        
          * 双轨成长（纯函数）：闪卡复习攒「浇水次数 / 施肥次数」，用户手动浇与施；词林答题也能浇水。        
          *        
-         * 规则（用户 2026-12-17 定）：        
-         *   · **每次闪卡评分**给对应的树同时攒 **一次浇水次数（bank +1）和一次施肥次数（fertBank +1）**，        
-         *     含 again / hard —— 来复习就是努力，不白跑；**两种次数都没有上限**，一天攒几次、库存多少都不封顶；        
+         * 规则（用户 2026-12-17 定，2026-12-30 拆分施肥次数来源）：        
+         *   · **每次闪卡评分**给对应的树攒 **一次浇水次数（bank +1）**，        
+         *     含 again / hard —— 来复习就是努力，不白跑；**浇水次数没有上限**，一天攒几次、库存多少都不封顶；        
+         *     强化复习只送浇水次数，不再送施肥次数；        
+         *   · **施肥次数只来自词林内置的单词填空题**：答对 → fertBank +1，        
+         *     **每棵树每天最多攒 QUIZ_FERT_MAX(=3) 次**，答错不攒也不占名额；库存无上限；        
          *   · **评分决定这棵树有多渴**：easy −1 / good 0 / hard +1 / again +2 加到本阶段浇水门槛上，        
          *     掌握越好越省水，掌握差要浇更多次；只调门槛、不扣已有进度，升级后清零；        
          *   · **浇水有两条路**：        
          *       a) 答题浇水（插件内置出题）——答对立刻 water +1、播动画，**每天最多浇对 3 次**，答错不浇也不占名额；        
          *       b) 次数浇水——用户点按钮消耗一次 bank → water +1、播动画，次数无上限；        
-         *   · **施肥**：用户点按钮消耗一次 fertBank → fert +1；**浇水满本阶段门槛才解锁施肥**；        
+         *   · **施肥**：用户点按钮消耗一次 fertBank → fert +1；**浇水满本阶段门槛才解锁施肥**，次数无上限；        
          *   · 浇水与施肥都满才升下一阶段；门槛递进：发芽→幼苗 3 浇 1 施；幼苗→小树 5 浇 2 施；        
          *     小树→大树 8 浇 3 施；大树→成材 12 浇 4 施；成材封顶。        
          *        
-         * 当日计数按「词卡 + 当天」：quizDay/quizToday 记答题浇对几次（唯一硬上限 3）、        
+         * 当日计数按「词卡 + 当天」：quizDay/quizToday 记答题浇对几次（硬上限 3）、        
+         * fertEarnDay/fertEarnToday 记答对填空题攒了几次施肥次数（硬上限 3）、        
          * bankDay/bankToday 记当天闪卡攒了几次、waterDay/waterToday 记当天浇了几次（两条路合计），        
-         * 跨天自动归零；除答题浇水的 3 次上限外，其余计数只用于面板展示、不是闸门；升级不重置当日计数。        
+         * 跨天自动归零；除两条答题硬上限外，其余计数只用于面板展示、不是闸门；升级不重置当日计数。        
          * 树的形态（stage / leafTier）只由 grow.stage 决定 —— 不再由闪卡的 S 投影驱动。        
          * 枯萎只跟「多久没照料」有关：浇水 / 施肥 / 任何一次闪卡评分都会刷新 lastCare。        
          *        
@@ -2697,8 +2727,10 @@
         /** 额外需水量上下限：最多省 1 次、最多多浇 4 次，避免连续重试把门槛拉爆。 */        
         const THIRST_MIN = -1;        
         const THIRST_MAX = 4;        
-        /** 答题浇水每天最多浇对 3 次（唯一的硬上限）；跨天归零。 */        
+        /** 答题浇水每天最多浇对 3 次；跨天归零。 */        
         const QUIZ_WATER_MAX = 3;        
+        /** 每棵树每天最多通过答对填空题攒 3 次施肥次数；跨天归零。 */        
+        const QUIZ_FERT_MAX = 3;        
                 
         const clampThirst = (n) => Math.max(THIRST_MIN, Math.min(THIRST_MAX, Number(n) | 0));        
                 
@@ -2711,11 +2743,14 @@
             thirst: 0,        
             /** 浇水次数余额：每次闪卡评分攒一次，点「次数浇水」消耗一次；无上限。 */        
             bank: 0,        
-            /** 施肥次数余额：每次闪卡评分攒一次，点「施肥」消耗一次；无上限。 */        
+            /** 施肥次数余额：答对单词填空题攒一次，点「施肥」消耗一次；库存无上限。 */        
             fertBank: 0,        
             /** 当日答题浇对次数（硬上限 3）：与 quizDay 配对，跨天归零。 */        
             quizDay: "",        
             quizToday: 0,        
+            /** 当日答对填空题攒的施肥次数（硬上限 3）：与 fertEarnDay 配对，跨天归零。 */        
+            fertEarnDay: "",        
+            fertEarnToday: 0,        
             /** 当日已攒次数（仅展示）：与 bankDay 配对，跨天归零。 */        
             bankDay: "",        
             bankToday: 0,        
@@ -2747,6 +2782,7 @@
         const bankTodayOf = (grow, today) => todayCount(grow, "bankDay", "bankToday", today);        
         const waterTodayOf = (grow, today) => todayCount(grow, "waterDay", "waterToday", today);        
         const quizTodayOf = (grow, today) => todayCount(grow, "quizDay", "quizToday", today);        
+        const fertEarnTodayOf = (grow, today) => todayCount(grow, "fertEarnDay", "fertEarnToday", today);        
                 
         /** 当前阶段门槛；成材返回 null。 */        
         const needOf = (grow) => {        
@@ -2777,9 +2813,11 @@
                 fertNeed: need ? need.fert : 0,        
                 unlocked: !!need && g.water >= wNeed,        
                 mature: !need,        
-                /** 今日统计：答题浇对次数（上限 3）/ 闪卡攒次数 / 浇水次数。 */        
+                /** 今日统计：答题浇对次数（上限 3）/ 填空攒施肥次数（上限 3）/ 闪卡攒次数 / 浇水次数。 */        
                 quizToday: quizTodayOf(g, today),        
                 quizLeft: Math.max(0, QUIZ_WATER_MAX - quizTodayOf(g, today)),        
+                fertToday: fertEarnTodayOf(g, today),        
+                fertLeft: Math.max(0, QUIZ_FERT_MAX - fertEarnTodayOf(g, today)),        
                 bankToday: bankTodayOf(g, today),        
                 waterToday: waterTodayOf(g, today),        
                 /** 次数浇水能浇几次：只看 bank 余额，无上限。 */        
@@ -2834,12 +2872,13 @@
         };        
                 
         /**        
-         * 一次闪卡评分 → 同时攒一次浇水次数（bank +1）与一次施肥次数（fertBank +1）+ 按掌握度调渴度。        
+         * 一次闪卡评分 → 攒一次浇水次数（bank +1）+ 按掌握度调渴度。        
          * @param {string} rating again / hard / good / easy（其余当 good 处理）        
          *        
-         * 两种次数都无上限：每次有效评分都 bank +1、fertBank +1，不看当日、不看库存；成材后不再攒。        
+         * 强化复习只送浇水次数，不再送施肥次数（施肥次数改由 quizFert 填空题产出）。        
+         * 浇水次数无上限：每次有效评分都 bank +1，不看当日、不看库存；成材后不再攒。        
          * 每次有效攒次数都调一次 thirst；刷新 lastCare（来复习就是照料）。        
-         * 只改 bank / fertBank / thirst 与当日计数，不改 water、fert、不升阶段、不播动画——        
+         * 只改 bank / thirst 与当日计数，不改 water、fert、不升阶段、不播动画——        
          * 浇水与施肥都由用户在面板上手动触发。        
          */        
         const bankWater = (card, rating, today, nowMs) => {        
@@ -2853,7 +2892,6 @@
                 reason = "mature";        
             } else {        
                 next.bank = (g.bank | 0) + 1;        
-                next.fertBank = (g.fertBank | 0) + 1;        
                 next.bankDay = today;        
                 next.bankToday = bankToday + 1;        
                 next.thirst = clampThirst(clampThirst(g.thirst) + (THIRST_DELTA[rating] || 0));        
@@ -2866,8 +2904,37 @@
         };        
                 
         /**        
+         * 答题攒施肥次数（插件内置单词填空题）：答对 → fertBank +1、刷新 lastCare。        
+         * 只攒次数、不直接施肥（不改 fert、不升阶段、不播动画）；用户点「施肥」时才消耗。        
+         * 硬上限：每棵树每天最多攒 QUIZ_FERT_MAX(=3) 次（fertEarnToday），跨天归零；成材不攒。        
+         * 答错（correct=false）不攒、不占名额，只走 touch 停枯。        
+         */        
+        const quizFert = (card, correct, today, nowMs) => {        
+            if (!correct) {        
+                return touch(card, nowMs);        
+            }        
+            const g = growOf(card);        
+            const now = typeof nowMs === "number" ? nowMs : Date.now();        
+            const next = Object.assign({}, g, {lastCare: new Date(now).toISOString()});        
+            let counted = false;        
+            let reason = "ok";        
+            if (isMature(g)) {        
+                reason = "mature";        
+            } else if (fertEarnTodayOf(g, today) >= QUIZ_FERT_MAX) {        
+                reason = "today";        
+            } else {        
+                next.fertBank = (g.fertBank | 0) + 1;        
+                next.fertEarnDay = today;        
+                next.fertEarnToday = fertEarnTodayOf(g, today) + 1;        
+                counted = true;        
+            }        
+            return {card: applyToCard(card, next, now), grow: next, counted, leveled: false, reason};        
+        };        
+                
+        /**        
          * 答题浇水（插件内置出题）：答对 → 立刻 water +1、刷新 lastCare、可能升阶段。        
          * 硬上限：每天最多浇对 QUIZ_WATER_MAX(=3) 次（quizToday），跨天归零；成材不浇。        
+         * 浇水已满有效门槛时不计数、不占名额、不播动画，返回 reason=water-full（提示去施肥）。        
          * 答错（correct=false）不浇水、不占名额，只走 touch 停枯（来练过就算照料）。        
          * 不走 bank、不扣任何余额；浇水当日计数照常 +1（与次数浇水合计展示）。        
          */        
@@ -2878,6 +2945,10 @@
             const g = growOf(card);        
             if (isMature(g)) {        
                 return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "mature"};        
+            }        
+            /* 浇水已满门槛：再浇不会推进成长，也不消耗任何次数 / 不播动画，提示去施肥。 */        
+            if ((g.water | 0) >= waterNeedOf(g)) {        
+                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "water-full"};        
             }        
             if (quizTodayOf(g, today) >= QUIZ_WATER_MAX) {        
                 return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "today"};        
@@ -2894,13 +2965,18 @@
                 
         /**        
          * 次数浇水（按钮二）→ 消耗一次 bank：water +1、刷新 lastCare、可能升阶段。        
-         * 次数无上限：只要还有 bank 就能浇，不看当日已浇；次数为 0 / 成材时不计数。        
+         * 次数无上限：只要还有 bank 就能浇，不看当日已浇；次数为 0 / 成材 / 浇水已满时不计数。        
+         * 浇水满门槛后必须先施肥才能升级，再浇水不消耗 bank、不播动画，返回 reason=water-full。        
          * 消耗按次计数、不做「同日同卡」布尔去重：攒了几次就能连浇几次。        
          */        
         const useWater = (card, today, nowMs) => {        
             const g = growOf(card);        
             if (isMature(g)) {        
                 return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "mature"};        
+            }        
+            /* 水已满门槛：不扣 bank、不播动画，交给界面提示去施肥。 */        
+            if ((g.water | 0) >= waterNeedOf(g)) {        
+                return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "water-full"};        
             }        
             if ((g.bank | 0) <= 0) {        
                 return {card: applyToCard(card, g, nowMs), grow: g, counted: false, leveled: false, reason: "empty"};        
@@ -2964,7 +3040,7 @@
         }, today, nowMs);        
                 
         /**        
-         * 施肥（按钮）：消耗一次 fertBank（闪卡评分攒的施肥次数）→ fert +1。        
+         * 施肥（按钮）：消耗一次 fertBank（答对单词填空题攒的施肥次数）→ fert +1。        
          * 只有浇水已满才解锁施肥；次数无上限，有几次就能连施几次。        
          * 浇水未满 counted=false、reason=need-water；次数不足 reason=empty —— UI 据此提示。        
          */        
@@ -2991,11 +3067,11 @@
                 
         module.exports = {        
             DAY_MS, STAGES, LEAF_TIERS, STEPS, GRACE_DAYS,        
-            THIRST_DELTA, THIRST_MIN, THIRST_MAX, QUIZ_WATER_MAX, clampThirst,        
+            THIRST_DELTA, THIRST_MIN, THIRST_MAX, QUIZ_WATER_MAX, QUIZ_FERT_MAX, clampThirst,        
             newGrow, growOf, clampStage, stageName, leafTierOf, isMature,        
-            bankTodayOf, waterTodayOf, quizTodayOf,        
+            bankTodayOf, waterTodayOf, quizTodayOf, fertEarnTodayOf,        
             needOf, waterNeedOf, progressOf, careAction, overdueOf, applyToCard,        
-            bankWater, quizWater, useWater, applyWater, applyFert, touch,        
+            bankWater, quizWater, quizFert, useWater, applyWater, applyFert, touch,        
         };
     };
 
@@ -3204,14 +3280,15 @@
          *        
          * 里程碑一（看见自己的词）：目录选择 → 扫描预览 → 确认种下 → 林分视图 → 悬停 / 点击详情。        
          * 里程碑二（浇水复习）：详情页两条浇水路——「答题浇水」出题（认识 / 回忆）、答对立刻浇（每天 3 次）；        
-         *   「次数浇水」消耗闪卡攒的浇水次数（无上限）；施肥消耗闪卡攒的施肥次数。        
+         *   「次数浇水」消耗闪卡攒的浇水次数（无上限）。闪卡评分只送浇水次数；        
+         *   施肥次数由「填空题 · 攒施肥次数」答对单词填空题获得（每棵树每天最多 3 次），施肥消耗这份次数。        
          *        
          * **预览不落盘**：扫描结果只停在面板的局部变量 pending 里，用户点「确认种下」之前        
          * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。        
          */        
         const core = require("./core.js");        
         const {buildStand} = require("./stand.js");        
-        const {sampleCards, cardToParams} = require("./cards.js");        
+        const {sampleCards, cardToParams, FRUIT_FROM_STAGE, hasFruit} = require("./cards.js");        
         const {listDocs, scanGarden} = require("./parser.js");        
         const {mergeCards, previewGroups, pendingStats, sampleOf, freshCount} = require("./plant.js");        
         const srs = require("./srs.js");        
@@ -3473,7 +3550,7 @@
                         g ? ("已选「" + g.name + "」，尚未种下 —— 当前显示 " + list.length + " 棵示例树")        
                             : ("未选园目录 —— 当前显示 " + list.length + " 棵示例树")));        
                 }        
-                /* 接入闪卡是必选项：闪卡攒浇水/施肥次数、答题或次数浇水、施肥消耗次数。 */        
+                /* 接入闪卡是必选项：闪卡攒浇水次数、填空题攒施肥次数、浇水与施肥消耗各自次数。 */        
                 statusEl.appendChild(h("span", fcOn() ? "wf-badge wf-badge--ok" : "wf-badge wf-badge--warn",        
                     fcOn() ? "闪卡攒次数 · 答题/次数浇水 · 次数施肥" : "闪卡待接入"));        
                 /* 监听到新文档 → 后台重扫出待确认的树。这里只提示，不自动种下：        
@@ -3847,6 +3924,18 @@
                 };        
             };        
                 
+            /** 浇水已满门槛时点浇水按钮的提示：引导去施肥，并说明不会消耗次数。 */        
+            const waterFullTip = (grow) => {        
+                const next = growth.STAGES[growth.clampStage((grow.stage | 0) + 1)];        
+                const left = Math.max(0, (grow.fertNeed | 0) - (grow.fert | 0));        
+                const step = left <= 1        
+                    ? "点「施肥」就能长成「" + next + "」"        
+                    : "还需施肥 " + left + " 次才能长成「" + next + "」";        
+                return "这棵树的水已经浇满啦，再浇水也不会长大 —— " + step        
+                    + (grow.fertBank > 0 ? "" : "；先答对单词填空题攒施肥次数")        
+                    + "（本次不消耗浇水次数）。";        
+            };        
+                
             const hover = (id, t) => {        
                 canvas.querySelectorAll("g.wf-on").forEach((g) => g.classList.remove("wf-on"));        
                 if (!id) {        
@@ -3980,15 +4069,11 @@
                 const rec = srs.srsOf(card);        
                 const fc = card.fc || {};        
                 const grow = growth.progressOf(card.grow, today());        
-                /* 掌握度会改本阶段门槛：easy/good 省水，hard/again 更渴、要多复习几次才攒得够。 */        
-                const thirstTag = grow.mature ? "" : (grow.thirst > 0        
-                    ? " · 掌握偏弱，多浇 " + grow.thirst + " 次"        
-                    : (grow.thirst < 0 ? " · 掌握得好，少浇 1 次" : ""));        
+                /* 浇水行只给当前阶段的已浇 / 应浇总数；掌握度已体现在 waterNeed 里，        
+                   今日剩余额度都在下面两个按钮上，不再堆在同一行里。 */        
                 const waterLine = grow.mature        
                     ? "已成材，无需再浇"        
-                    : ("浇水 " + grow.water + " / " + grow.waterNeed + thirstTag        
-                        + " · 次数浇水可浇 " + grow.bank + " 次、答题浇水今日还可 " + grow.quizLeft        
-                        + " 次 · 今日已浇 " + grow.waterToday + " 次、已攒 " + grow.bankToday + " 次");        
+                    : ("浇水 " + grow.water + " / " + grow.waterNeed);        
                 const fertLine = grow.mature        
                     ? "已成材，无需再施"        
                     : (grow.unlocked        
@@ -4010,7 +4095,9 @@
                     ["施肥", fertLine],        
                     ["距下一阶段", nextStepNeed(card.grow).text, "wf-row--next"],        
                     ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],        
-                    ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],        
+                    ["引用", card.refs + " 次" + (hasFruit(card.stage)        
+                        ? ("（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）")        
+                        : ("（长成" + FRUIT_FROM_STAGE + "后结果）"))],        
                     ["词根", card.root || "—"],        
                     ["语源", card.etym || "—"],        
                     ["词缀", card.affix || "—"],        
@@ -4067,7 +4154,8 @@
                 let reinforceHint = null;        
                 if (fcOn()) {        
                     /* 两条浇水路：① 答题浇水（词林出题，答对立刻浇，每天 3 次）；        
-                       ② 次数浇水（消耗闪卡攒的次数，无上限）。施肥消耗闪卡攒的施肥次数。 */        
+                       ② 次数浇水（消耗闪卡攒的次数，无上限）。        
+                       闪卡评分只送浇水次数；施肥次数由填空题答对获得，每棵树每天最多 3 次。 */        
                 
                     /* ---- 按钮一：答题浇水 ---- */        
                     const canQuiz = own && !grow.mature && grow.quizLeft > 0 && !!flashcard;        
@@ -4078,9 +4166,16 @@
                     quizBtn.title = !own        
                         ? "示例词表没有对应闪卡 —— 先种下自己的词"        
                         : (grow.mature ? "这棵树已经成材，不用再浇"        
-                            : (grow.quizLeft <= 0 ? "今天答题浇水已浇满 3 次，明天再来"        
-                                : "用词林出的认识/回忆题复习，答对立刻给这棵树浇水；每天最多浇对 3 次，答错不占名额"));        
-                    quizBtn.addEventListener("click", () => startReview(card, "water"));        
+                            : (grow.unlocked ? waterFullTip(grow)        
+                                : (grow.quizLeft <= 0 ? "今天答题浇水已浇满 3 次，明天再来"        
+                                    : "用词林出的认识/回忆题复习，答对立刻给这棵树浇水；每天最多浇对 3 次，答错不占名额")));        
+                    quizBtn.addEventListener("click", () => {        
+                        if (grow.unlocked) {        
+                            showMessage(waterFullTip(grow), 6000, "info");        
+                            return;        
+                        }        
+                        startReview(card, "water");        
+                    });        
                     actions.appendChild(quizBtn);        
                 
                     /* ---- 按钮二：次数浇水 ----        
@@ -4091,7 +4186,7 @@
                         && !!flashcard && typeof flashcard.reviewCard === "function";        
                     const waterLabel = grow.mature ? "已成材"        
                         : (grow.bank > 0 ? "次数浇水（可浇 " + grow.canWater + " 次）"        
-                            : "没水了 · 复习这张卡（送浇水+施肥次数）");        
+                            : "没水了 · 复习这张卡（送浇水次数）");        
                     const water = h("button", "wf-btn", waterLabel);        
                     water.type = "button";        
                     water.disabled = !(canWater || noBank);        
@@ -4099,10 +4194,12 @@
                         ? "示例词表没有对应闪卡 —— 先种下自己的词"        
                         : (grow.mature        
                             ? "这棵树已经成材，不用再浇"        
-                            : (grow.bank > 0        
-                                ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡每次复习后获得，没有上限"        
-                                : "没有可浇水次数 —— 点这里打开思源闪卡强化复习，只复习这一张卡；"        
-                                  + "每次评分同时送 1 次浇水次数 + 1 次施肥次数，两种次数都没有上限"));        
+                            : (grow.unlocked        
+                                ? waterFullTip(grow)        
+                                : (grow.bank > 0        
+                                    ? "消耗一次浇水次数给这棵树浇水；次数在思源闪卡每次复习后获得，没有上限"        
+                                    : "没有可浇水次数 —— 点这里打开思源闪卡强化复习，只复习这一张卡；"        
+                                      + "每次评分送 1 次浇水次数（无上限）；施肥次数请答单词填空题获得")));        
                     /* 钉卡入口：打开原生复习并把这棵树对应的卡顶到第一位；失败时按原因给提示。 */        
                     const reviewThisCard = () => {        
                         if (!flashcard || typeof flashcard.reviewCard !== "function") {        
@@ -4134,6 +4231,8 @@
                         }).catch((e) => showMessage("打开闪卡复习失败：" + e.message, 6000, "error"));        
                     };        
                     water.addEventListener("click", () => {        
+                        /* 水满时也要能进强化复习攒浇水次数（为下一阶段预备）；        
+                           若有余额则走 useWater，sync 的 water-full 守卫会拦住不扣次数。 */        
                         if (!canWater && noBank) {        
                             reviewThisCard();        
                             return;        
@@ -4145,7 +4244,8 @@
                         });        
                         if (!r || !r.counted) {        
                             const tip = r && r.reason === "mature" ? "这棵树已经成材"        
-                                : "没有可浇水次数，先去闪卡复习攒次数";        
+                                : (r && r.reason === "water-full" ? waterFullTip(grow)        
+                                    : "没有可浇水次数，先去闪卡复习攒次数");        
                             showMessage(tip, 5000, "info");        
                             return;        
                         }        
@@ -4157,8 +4257,9 @@
                     go.type = "button";        
                     go.disabled = !own;        
                     go.title = own        
-                        ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数和一次施肥次数，"        
-                          + "都没有上限，想浇几次 / 施几次由你决定。简单/良好让树更省水，困难/重试让它更渴"        
+                        ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数，"        
+                          + "没有上限，想浇几次由你决定。简单/良好让树更省水，困难/重试让它更渴；"        
+                          + "施肥次数请答单词填空题获得"        
                         : "示例词表没有对应闪卡 —— 先种下自己的词";        
                     go.addEventListener("click", () => {        
                         if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {        
@@ -4174,7 +4275,25 @@
                     });        
                     actions.appendChild(go);        
                 
-                    /* 施肥 = 消耗闪卡评分攒的施肥次数；浇水进度未满则先提示浇水，次数用完提示去闪卡攒。 */        
+                    /* ---- 按钮三：答单词填空题攒施肥次数 ----        
+                       每棵树每天最多答对 3 次，答错不攒也不占名额；库存无上限，攒够后点「施肥」生效。 */        
+                    const canQuizFert = own && !grow.mature && grow.fertLeft > 0 && !!flashcard;        
+                    const fertQuizBtn = h("button", "wf-btn", grow.mature ? "已成材"        
+                        : ("填空题 · 攒施肥次数（今日还可 " + grow.fertLeft + " 次）"));        
+                    fertQuizBtn.type = "button";        
+                    fertQuizBtn.disabled = !canQuizFert;        
+                    fertQuizBtn.title = !own        
+                        ? "示例词表没有对应闪卡 —— 先种下自己的词"        
+                        : (grow.mature        
+                            ? "这棵树已经成材，不用再施肥"        
+                            : (grow.fertLeft <= 0        
+                                ? "今天这棵树的填空题已经攒满 " + growth.QUIZ_FERT_MAX + " 次施肥次数了，明天再来"        
+                                : "答对单词填空题攒 1 次施肥次数，每棵树每天最多攒 " + growth.QUIZ_FERT_MAX        
+                                  + " 次；攒够后点「施肥」给这棵树用，答错不占名额"));        
+                    fertQuizBtn.addEventListener("click", () => startReview(card, "fert"));        
+                    actions.appendChild(fertQuizBtn);        
+                
+                    /* 施肥 = 消耗填空题攒的施肥次数；浇水进度未满则先提示浇水，次数用完提示去答填空题。 */        
                     const canFert = own && !grow.mature && grow.unlocked && grow.fertBank > 0 && !!flashcard;        
                     const fert = h("button", "wf-btn", grow.mature ? "已施肥满"        
                         : ("施肥（可施 " + grow.fertBank + " 次）"));        
@@ -4187,8 +4306,9 @@
                             : (!grow.unlocked        
                                 ? "先把这棵树浇满 " + grow.waterNeed + " 次水，才解锁施肥"        
                                 : (grow.fertBank > 0        
-                                    ? "消耗一次施肥次数给这棵树施肥；次数在思源闪卡每次复习后获得，没有上限"        
-                                    : "没有施肥次数了 —— 去闪卡复习攒次数，评一次就攒一次")));        
+                                    ? "消耗一次施肥次数给这棵树施肥；次数由答对单词填空题获得，库存没有上限"        
+                                    : "没有施肥次数了 —— 答对单词填空题攒次数，每棵树每天最多攒 "        
+                                      + growth.QUIZ_FERT_MAX + " 次")));        
                     fert.addEventListener("click", () => {        
                         if (!grow.unlocked) {        
                             showMessage("先把这棵树浇满 " + grow.waterNeed + " 次水，才能施肥", 5000, "info");        
@@ -4199,7 +4319,7 @@
                                 "这棵树长成了「" + growth.stageName(r && r.card && r.card.grow) + "」！", 4000, "info"),        
                         });        
                         if (!r || !r.counted) {        
-                            const tip = r && r.reason === "empty" ? "没有施肥次数了，去闪卡复习攒次数"        
+                            const tip = r && r.reason === "empty" ? "没有施肥次数了，答对单词填空题攒次数"        
                                 : (r && r.reason === "need-water" ? "先把这棵树浇满水才能施肥" : "这棵树已经成材");        
                             showMessage(tip, 5000, "info");        
                             return;        
@@ -4209,7 +4329,7 @@
                     if (noBank) {        
                         /* 强化复习的回报直接写在界面上，不用悬停才能看到。 */        
                         reinforceHint = h("div", "wf-actions-note",        
-                            "强化复习这张卡：每次评分同时送 1 次浇水次数 + 1 次施肥次数（无上限）");        
+                            "强化复习这张卡：每次评分送 1 次浇水次数（无上限）；施肥次数请答单词填空题获得");        
                     }        
                 } else {        
                     /* 浇水 = 复习（legacy）。示例词表不是用户的词，不让浇。 */        
@@ -4260,7 +4380,7 @@
                         ? "这张卡没有解释栏，出不了题 —— 先去笔记里补上释义"        
                         : quiz.reason === "noDistractor"        
                             ? "园里没有别的词可以当干扰项，先多种几棵再来"        
-                            : "这个词挖不出唯一的空 —— 换个词试试", 5000, "error");        
+                            : "这张卡挖不出唯一的空，暂时出不了填空题", 5000, "error");        
                     return;        
                 }        
                 review = {cardId: card.id, kind, quiz, revealed: false, picked: null, result: null, input: ""};        
@@ -4268,7 +4388,7 @@
                 render();        
             };        
                 
-            /** 提交答案：闪卡模式下答题走 quizWater（答对立刻浇水，每天 3 次）；legacy 才用 srs.applyReview()。 */        
+            /** 提交答案：闪卡模式下浇水走 quizWater、填空题走 quizFert；legacy 才用 srs.applyReview()。 */        
             const submitReview = async (rating) => {        
                 if (!review || review.result) {        
                     return;        
@@ -4282,8 +4402,13 @@
                 }        
                 const right = rating >= srs.RATE.HAZY;        
                 if (fcOn() && flashcard) {        
-                    /* 答题浇水：答对立刻 water +1（每天最多 3 次），答错不浇不占名额。 */        
-                    const r = flashcard.quizWater(card.id, right, {quiet: true}) || {};        
+                    const isFert = review.kind === "fert";        
+                    /* 答题浇水：答对立刻 water +1（每天最多 3 次）；填空题：答对攒 1 次施肥次数（每天最多 3 次）。        
+                       两条路答错都只 touch 停枯、不占名额。 */        
+                    const r = (isFert        
+                        ? flashcard.quizFert(card.id, right)        
+                        : flashcard.quizWater(card.id, right, {quiet: true})) || {};        
+                    const prog = growth.progressOf(r.card && r.card.grow, today());        
                     review.result = {        
                         effective: !!r.counted,        
                         counted: !!r.counted,        
@@ -4291,15 +4416,17 @@
                         reason: r.reason || (right ? "ok" : "wrong"),        
                         effects: {        
                             rating,        
-                            grow: true,        
+                            kind: review.kind,        
+                            grow: !isFert,        
                             leveled: !!r.leveled,        
-                            waterNeed: growth.progressOf(r.card && r.card.grow).waterNeed,        
-                            fertNeed: growth.progressOf(r.card && r.card.grow).fertNeed,        
+                            waterNeed: prog.waterNeed,        
+                            fertNeed: prog.fertNeed,        
+                            fertLeft: prog.fertLeft,        
                         },        
                     };        
                     review.picked = rating;        
                     render();        
-                    if (mode === "review" && right) {        
+                    if (mode === "review" && right && !isFert) {        
                         playFx("water", null, {grow: true});        
                     }        
                     return;        
@@ -4342,9 +4469,12 @@
                 
                 const isFert = review.kind === "fert";        
                 const box = h("div", "wf-quiz");        
-                box.appendChild(h("div", "wf-quiz-title", (isFert ? "施肥 · " : "浇水 · ") + q.type));        
+                box.appendChild(h("div", "wf-quiz-title", (isFert ? "攒施肥次数 · " : "浇水 · ") + q.type));        
                 box.appendChild(h("div", "wf-quiz-note", fcOn()        
-                    ? "答对立刻给这棵树浇水，每天最多浇对 3 次；答错不浇、也不占名额。"        
+                    ? (isFert        
+                        ? "答对填空题攒 1 次施肥次数，每棵树每天最多 " + growth.QUIZ_FERT_MAX        
+                          + " 次；答错不攒、也不占名额。攒够后点「施肥」给这棵树用。"        
+                        : "答对立刻给这棵树浇水，每天最多浇对 3 次；答错不浇、也不占名额。")        
                     : "答对才让树变化。"));        
                 
                 if (review.result) {        
@@ -4493,10 +4623,27 @@
                     if (e.leveled) {        
                         return "浇水与施肥都攒够了 —— 这棵树长成了「" + (out.card ? out.card.stage : "下一阶段") + "」！";        
                     }        
+                    if (isFert) {        
+                        if (out.reason === "today") {        
+                            return "今天这棵树已经攒满 " + growth.QUIZ_FERT_MAX        
+                                + " 次施肥次数了，明天再来 —— 已攒的施肥次数还可以继续用。";        
+                        }        
+                        if (out.reason === "mature") {        
+                            return "这棵树已经成材，不需要再攒施肥次数了。";        
+                        }        
+                        if (!out.counted) {        
+                            return "这次没填对，不攒施肥次数、也不占今天的 "        
+                                + growth.QUIZ_FERT_MAX + " 次名额 —— 再想想。";        
+                        }        
+                        return "答对了 —— 攒了 1 次施肥次数（今日还可 " + e.fertLeft        
+                            + " 次），点「施肥」给这棵树用。";        
+                    }        
                     if (!out.counted) {        
-                        return out.reason === "today"        
-                            ? "今天的答题浇水已经浇满 3 次了，明天再来 —— 还可以用闪卡攒的次数继续浇。"        
-                            : "这次没答对，不浇水、也不占今天的 3 次名额 —— 再想想。";        
+                        return out.reason === "water-full"        
+                            ? "这棵树的水已经浇满啦，不消耗浇水次数 —— 点「施肥」才能长成下一阶段。"        
+                            : (out.reason === "today"        
+                                ? "今天的答题浇水已经浇满 3 次了，明天再来 —— 还可以用闪卡攒的次数继续浇。"        
+                                : "这次没答对，不浇水、也不占今天的 3 次名额 —— 再想想。");        
                     }        
                     return "答对了 —— 浇水 +1，攒够水就能解锁施肥。";        
                 }        
@@ -7367,7 +7514,7 @@
             }        
             /* v1 → v2：补空复习记录；v2 → v3：补闪卡投影；v3 → v4：补双轨成长字段；        
                v4 → v5：攒次数 / 浇水从「同日只一次」改为「当日计数」（只作展示，次数无上限）。        
-               迁移按 newGrow() 的字段列表补缺，后续新增字段（fertBank / quizDay / quizToday）        
+               迁移按 newGrow() 的字段列表补缺，后续新增字段（fertBank / quizDay / quizToday / fertEarnDay / fertEarnToday）        
                也自动补上，无需再升版本。只补缺，不动已有值 —— 老用户的进度一个字节都不能丢。 */        
             const d = new Date();        
             const localToday = d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");        
@@ -7450,13 +7597,15 @@
         /**        
          * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。        
          *        
-         * 双轨成长（用户 2026-12-17 定，接入闪卡是必选项）：        
-         *   · **任何一次闪卡评分** → growth.bankWater 同时攒一次浇水次数和一次施肥次数（不播动画、不直接长树），        
+         * 双轨成长（用户 2026-12-17 定，2026-12-30 拆分施肥次数来源）：        
+         *   · **任何一次闪卡评分** → growth.bankWater 攒一次浇水次数（不播动画、不直接长树），        
          *     并按掌握度调整本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2；        
          *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够次数（不扣已有进度，重试不是惩罚）；        
-         *     两种次数都没有上限：同日想攒几次攒几次、库存不封顶；        
+         *     浇水次数没有上限：同日想攒几次攒几次、库存不封顶；**强化复习不再送施肥次数**；        
          *   · **浇水两条路**：答题浇水 = 词林内置出题答对 → growth.quizWater 立刻 water +1（每天最多 3 次）；        
          *     次数浇水 = 用户点按钮 → growth.useWater 消耗一次 bank（无上限）；两条都播洒水壶动画；        
+         *   · **攒施肥次数** = 词林内置单词填空题答对 → growth.quizFert 攒一次 fertBank        
+         *     （每棵树每天最多 3 次，库存无上限，不播动画）；        
          *   · **施肥** = 用户点按钮 → growth.applyFert 消耗一次 fertBank（浇水满有效门槛才解锁，无上限）；        
          *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。        
          *        
@@ -7475,7 +7624,7 @@
         const {        
             newFc, snapshotMap, project, eventRatingOf,        
         } = require("./flashcard.js");        
-        const {growOf, applyToCard, bankWater, quizWater, useWater, applyFert} = require("./growth.js");        
+        const {growOf, applyToCard, bankWater, quizWater, quizFert, useWater, applyFert} = require("./growth.js");        
         const {findDeckCard, buildPinCard, PIN_TTL_MS} = require("./pin.js");        
                 
         /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */        
@@ -7607,6 +7756,62 @@
                     return found.id;        
                 }        
                 return c.deckID || "";        
+            };        
+                
+            /**        
+             * 给 3.9 闪卡 V2 下新建的卡包设「随机」排序。        
+             *        
+             * createRiffDeck 在 V2 下会同步建好对应的 reviewSet（legacyDeckID = deckID），        
+             * 缺省排序是 priorityDue：对大量未复习的新卡会退化成按创建/字母顺序出卡，        
+             * 词一多就很久轮不到 Z 开头的词。建包成功后立刻把它改成 random，        
+             * 让每个安装词林的用户一建包就随机出卡，不必手动去闪卡管理里改。        
+             *        
+             * 已是 random 就不写；3.8.x 没 V2 接口、复习集还没出现或提交失败都只记日志，        
+             * 绝不阻断制卡本身（排序只是体验，卡包能不能用更重要）。        
+             */        
+            const ensureRandomDeckOrder = async (deckID) => {        
+                if (!deckID || typeof api.getFlashcardMigrationStatus !== "function"        
+                    || typeof api.listFlashcardEntities !== "function"        
+                    || typeof api.mutateFlashcardEntities !== "function") {        
+                    return {ok: false, changed: false, reason: "unsupported"};        
+                }        
+                try {        
+                    const st = await api.getFlashcardMigrationStatus();        
+                    const state = String((st && st.state) || "").toLowerCase().replace(/[^a-z]/g, "");        
+                    if (state !== "active") {        
+                        return {ok: false, changed: false, reason: "inactive"};        
+                    }        
+                    let found = null;        
+                    for (let offset = 0; !found; offset += 1000) {        
+                        const data = await api.listFlashcardEntities("reviewSet", {offset, limit: 1000});        
+                        const list = (data && data.entities) || [];        
+                        found = list.find((e) => e && !e.deleted && e.payload        
+                            && e.payload.legacyDeckID === deckID);        
+                        if (found || list.length < 1000) {        
+                            break;        
+                        }        
+                    }        
+                    if (!found) {        
+                        return {ok: false, changed: false, reason: "not-found"};        
+                    }        
+                    const payload = found.payload;        
+                    if (payload.order && payload.order.mode === "random") {        
+                        return {ok: true, changed: false, reason: "already-random"};        
+                    }        
+                    const op = "wf-random-order-" + Date.now() + "-" + Math.random().toString(36).slice(2);        
+                    await api.mutateFlashcardEntities(op, [{        
+                        entityType: "reviewSet",        
+                        entityID: found.entityID,        
+                        expectedRevisionID: found.revisionID,        
+                        requireAbsent: false,        
+                        updatedAt: Date.now(),        
+                        payload: Object.assign({}, payload, {order: {mode: "random"}}),        
+                    }]);        
+                    return {ok: true, changed: true};        
+                } catch (e) {        
+                    console.warn("[word-forest] 设置卡包随机排序失败，不影响制卡：", e);        
+                    return {ok: false, changed: false, reason: "error", error: e};        
+                }        
             };        
                 
             /**        
@@ -7751,6 +7956,10 @@
                     } else {        
                         const created = await api.createRiffDeck(cfg().deckName);        
                         deckID = created && created.id;        
+                        /* 仅在新建卡包时设随机排序：老卡包若已被用户手动改过排序，不覆盖。 */        
+                        if (deckID) {        
+                            await ensureRandomDeckOrder(deckID);        
+                        }        
                     }        
                     if (!deckID) {        
                         throw new Error("没能建好闪卡卡包");        
@@ -7912,8 +8121,12 @@
                     return null;        
                 }        
                 const now = Date.now();        
-                /* 答错只 touch 停枯；答对走 quizWater（含每天 3 次上限）。 */        
+                /* 答错只 touch 停枯；答对走 quizWater（含每天 3 次上限与「水已满」守卫）。 */        
                 const outcome = quizWater(card, correct, day(), now);        
+                /* 水已满：不写盘、不播动画、不记账，交给界面提示去施肥。 */        
+                if (!outcome.counted && outcome.reason === "water-full") {        
+                    return {action: null, counted: false, reason: outcome.reason, card: outcome.card};        
+                }        
                 store.data.cards[id] = outcome.card;        
                 let action = null;        
                 if (outcome.counted) {        
@@ -7934,7 +8147,36 @@
             };        
                 
             /**        
-             * 施肥（施肥按钮）：消耗一次 fertBank（闪卡评分攒的施肥次数）→ fert +1。        
+             * 填空题攒施肥次数（按钮三）：答对 → fertBank +1（每棵树每天最多 3 次），答错不攒不占名额。        
+             * 只是攒次数，不直接施肥、不播动画、不记账本；用户点「施肥」时才消耗。        
+             * @param {string} id 词卡 ID        
+             * @param {boolean} correct 是否答对填空题        
+             */        
+            const quizFertFor = (id, correct) => {        
+                if (!isOn()) {        
+                    return null;        
+                }        
+                const card = store.data.cards[id];        
+                if (!card) {        
+                    return null;        
+                }        
+                const outcome = quizFert(card, correct, day(), Date.now());        
+                if (!outcome.counted) {        
+                    return {action: null, counted: false, reason: outcome.reason, card: outcome.card};        
+                }        
+                store.data.cards[id] = outcome.card;        
+                store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));        
+                return {        
+                    action: null,        
+                    counted: true,        
+                    leveled: false,        
+                    reason: outcome.reason,        
+                    card: outcome.card,        
+                };        
+            };        
+                
+            /**        
+             * 施肥（施肥按钮）：消耗一次 fertBank（答对填空题攒的施肥次数）→ fert +1。        
              * 浇水满门槛才解锁；次数无上限。与答题无关，故不需要 correct 参数。        
              * @param {string} id 词卡 ID        
              * @param {{quiet?: boolean}} opts        
@@ -8201,7 +8443,8 @@
                 
             return {        
                 isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent,        
-                quizWater: quizWaterFor, useWater: useWaterFor, useFert: useFertFor,        
+                quizWater: quizWaterFor, quizFert: quizFertFor,        
+                useWater: useWaterFor, useFert: useFertFor,        
                 addLedger, cardIds,        
                 reviewCard, openDeck, reviewEligibility, takePin, hasPin, armSelfTest, destroy,        
             };        

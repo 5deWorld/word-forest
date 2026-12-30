@@ -43,6 +43,15 @@ const AFFIX_TO_FAMILY = {
 /** 叶量五档（方案 §8.1）：零 / 稀疏 / 正常 / 茂密 / 满冠。不用「10 片叶」这种伪精度。 */
 const LEAF_TIER = {zero: 0, sparse: 0.25, normal: 0.5, dense: 0.75, full: 1};
 
+/** 挂果门槛：长成「大树」及以后才显示果子，发芽 / 幼苗 / 小树只长枝叶。 */
+const FRUIT_FROM_STAGE = "大树";
+const STAGE_ORDER = core.STAGES.map((s) => s.name);
+const FRUIT_FROM_INDEX = STAGE_ORDER.indexOf(FRUIT_FROM_STAGE);
+const hasFruit = (stage) => {
+    const i = STAGE_ORDER.indexOf(stage);
+    return i >= 0 && i >= FRUIT_FROM_INDEX;
+};
+
 /** 生长阶段 → growth（取值表来自原型 core.STAGES，保持两边一致）。 */
 const STAGE_GROWTH = {};
 core.STAGES.forEach((s) => {
@@ -125,7 +134,7 @@ const cardToParams = (card) => {
         graft: card.graft > 0 ? 1 : 0,
         graftLeaf: card.graftLeaf || "broad",
         tone: core.affixTone(affixFam),
-        fruits: Math.max(0, card.refs | 0),
+        fruits: hasFruit(card.stage) ? Math.max(0, card.refs | 0) : 0,
         picked: (card.pickedIdx || []).length,
         pickedIdx: (card.pickedIdx || []).slice(),
         formsNoun: card.fn | 0,
@@ -181,6 +190,8 @@ module.exports = {
     AFFIX_TO_FAMILY,
     LEAF_TIER,
     STAGE_GROWTH,
+    FRUIT_FROM_STAGE,
+    hasFruit,
     emptyCard,
     cardToParams,
     sampleCards,

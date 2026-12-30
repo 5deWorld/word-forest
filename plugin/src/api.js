@@ -105,4 +105,19 @@ module.exports = {
         query,
         options: options || {},
     }),
+
+    /**
+     * 3.9.0 起：列出闪卡实体（reviewSet / card / source 等）。
+     * → {entities: [{entityType, entityID, revisionID, updatedAt, deleted, payload}], total}
+     */
+    listFlashcardEntities: (entityType, options) => post("/api/flashcard/listEntities", {
+        entityType,
+        options: options || {},
+    }),
+
+    /** 3.9.0 起：原子提交闪卡实体变更（带 expectedRevisionID 防并发覆盖）。 */
+    mutateFlashcardEntities: (operationID, mutations) => post("/api/flashcard/mutateEntities", {
+        operationID,
+        mutations,
+    }),
 };

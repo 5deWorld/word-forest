@@ -1,13 +1,15 @@
 /**
  * 联动桥接层：把「思源闪卡」「词林面板 / 插件状态」接起来。
  *
- * 双轨成长（用户 2026-12-17 定，接入闪卡是必选项）：
- *   · **任何一次闪卡评分** → growth.bankWater 同时攒一次浇水次数和一次施肥次数（不播动画、不直接长树），
+ * 双轨成长（用户 2026-12-17 定，2026-12-30 拆分施肥次数来源）：
+ *   · **任何一次闪卡评分** → growth.bankWater 攒一次浇水次数（不播动画、不直接长树），
  *     并按掌握度调整本阶段浇水门槛：easy −1 / good 0 / hard +1 / again +2；
  *     掌握差要浇更多次水 → 得回闪卡多复习几次才攒得够次数（不扣已有进度，重试不是惩罚）；
- *     两种次数都没有上限：同日想攒几次攒几次、库存不封顶；
+ *     浇水次数没有上限：同日想攒几次攒几次、库存不封顶；**强化复习不再送施肥次数**；
  *   · **浇水两条路**：答题浇水 = 词林内置出题答对 → growth.quizWater 立刻 water +1（每天最多 3 次）；
  *     次数浇水 = 用户点按钮 → growth.useWater 消耗一次 bank（无上限）；两条都播洒水壶动画；
+ *   · **攒施肥次数** = 词林内置单词填空题答对 → growth.quizFert 攒一次 fertBank
+ *     （每棵树每天最多 3 次，库存无上限，不播动画）；
  *   · **施肥** = 用户点按钮 → growth.applyFert 消耗一次 fertBank（浇水满有效门槛才解锁，无上限）；
  *   · 树的阶段 / 叶量只由 growth 的双轨进度决定，闪卡快照只作展示与对账。
  *
@@ -26,7 +28,7 @@
 const {
     newFc, snapshotMap, project, eventRatingOf,
 } = require("./flashcard.js");
-const {growOf, applyToCard, bankWater, quizWater, useWater, applyFert} = require("./growth.js");
+const {growOf, applyToCard, bankWater, quizWater, quizFert, useWater, applyFert} = require("./growth.js");
 const {findDeckCard, buildPinCard, PIN_TTL_MS} = require("./pin.js");
 
 /** 思源文档 ID 的形状。示例词卡没有文档 ID，不能制卡。 */
@@ -158,6 +160,62 @@ const createSync = (ctx) => {
             return found.id;
         }
         return c.deckID || "";
+    };
+
+    /**
+     * 给 3.9 闪卡 V2 下新建的卡包设「随机」排序。
+     *
+     * createRiffDeck 在 V2 下会同步建好对应的 reviewSet（legacyDeckID = deckID），
+     * 缺省排序是 priorityDue：对大量未复习的新卡会退化成按创建/字母顺序出卡，
+     * 词一多就很久轮不到 Z 开头的词。建包成功后立刻把它改成 random，
+     * 让每个安装词林的用户一建包就随机出卡，不必手动去闪卡管理里改。
+     *
+     * 已是 random 就不写；3.8.x 没 V2 接口、复习集还没出现或提交失败都只记日志，
+     * 绝不阻断制卡本身（排序只是体验，卡包能不能用更重要）。
+     */
+    const ensureRandomDeckOrder = async (deckID) => {
+        if (!deckID || typeof api.getFlashcardMigrationStatus !== "function"
+            || typeof api.listFlashcardEntities !== "function"
+            || typeof api.mutateFlashcardEntities !== "function") {
+            return {ok: false, changed: false, reason: "unsupported"};
+        }
+        try {
+            const st = await api.getFlashcardMigrationStatus();
+            const state = String((st && st.state) || "").toLowerCase().replace(/[^a-z]/g, "");
+            if (state !== "active") {
+                return {ok: false, changed: false, reason: "inactive"};
+            }
+            let found = null;
+            for (let offset = 0; !found; offset += 1000) {
+                const data = await api.listFlashcardEntities("reviewSet", {offset, limit: 1000});
+                const list = (data && data.entities) || [];
+                found = list.find((e) => e && !e.deleted && e.payload
+                    && e.payload.legacyDeckID === deckID);
+                if (found || list.length < 1000) {
+                    break;
+                }
+            }
+            if (!found) {
+                return {ok: false, changed: false, reason: "not-found"};
+            }
+            const payload = found.payload;
+            if (payload.order && payload.order.mode === "random") {
+                return {ok: true, changed: false, reason: "already-random"};
+            }
+            const op = "wf-random-order-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+            await api.mutateFlashcardEntities(op, [{
+                entityType: "reviewSet",
+                entityID: found.entityID,
+                expectedRevisionID: found.revisionID,
+                requireAbsent: false,
+                updatedAt: Date.now(),
+                payload: Object.assign({}, payload, {order: {mode: "random"}}),
+            }]);
+            return {ok: true, changed: true};
+        } catch (e) {
+            console.warn("[word-forest] 设置卡包随机排序失败，不影响制卡：", e);
+            return {ok: false, changed: false, reason: "error", error: e};
+        }
     };
 
     /**
@@ -302,6 +360,10 @@ const createSync = (ctx) => {
             } else {
                 const created = await api.createRiffDeck(cfg().deckName);
                 deckID = created && created.id;
+                /* 仅在新建卡包时设随机排序：老卡包若已被用户手动改过排序，不覆盖。 */
+                if (deckID) {
+                    await ensureRandomDeckOrder(deckID);
+                }
             }
             if (!deckID) {
                 throw new Error("没能建好闪卡卡包");
@@ -463,8 +525,12 @@ const createSync = (ctx) => {
             return null;
         }
         const now = Date.now();
-        /* 答错只 touch 停枯；答对走 quizWater（含每天 3 次上限）。 */
+        /* 答错只 touch 停枯；答对走 quizWater（含每天 3 次上限与「水已满」守卫）。 */
         const outcome = quizWater(card, correct, day(), now);
+        /* 水已满：不写盘、不播动画、不记账，交给界面提示去施肥。 */
+        if (!outcome.counted && outcome.reason === "water-full") {
+            return {action: null, counted: false, reason: outcome.reason, card: outcome.card};
+        }
         store.data.cards[id] = outcome.card;
         let action = null;
         if (outcome.counted) {
@@ -485,7 +551,36 @@ const createSync = (ctx) => {
     };
 
     /**
-     * 施肥（施肥按钮）：消耗一次 fertBank（闪卡评分攒的施肥次数）→ fert +1。
+     * 填空题攒施肥次数（按钮三）：答对 → fertBank +1（每棵树每天最多 3 次），答错不攒不占名额。
+     * 只是攒次数，不直接施肥、不播动画、不记账本；用户点「施肥」时才消耗。
+     * @param {string} id 词卡 ID
+     * @param {boolean} correct 是否答对填空题
+     */
+    const quizFertFor = (id, correct) => {
+        if (!isOn()) {
+            return null;
+        }
+        const card = store.data.cards[id];
+        if (!card) {
+            return null;
+        }
+        const outcome = quizFert(card, correct, day(), Date.now());
+        if (!outcome.counted) {
+            return {action: null, counted: false, reason: outcome.reason, card: outcome.card};
+        }
+        store.data.cards[id] = outcome.card;
+        store.save().catch((e) => showMessage("保存失败：" + e.message, 6000, "error"));
+        return {
+            action: null,
+            counted: true,
+            leveled: false,
+            reason: outcome.reason,
+            card: outcome.card,
+        };
+    };
+
+    /**
+     * 施肥（施肥按钮）：消耗一次 fertBank（答对填空题攒的施肥次数）→ fert +1。
      * 浇水满门槛才解锁；次数无上限。与答题无关，故不需要 correct 参数。
      * @param {string} id 词卡 ID
      * @param {{quiet?: boolean}} opts
@@ -752,7 +847,8 @@ const createSync = (ctx) => {
 
     return {
         isOn, bind, ensureBound, unboundIds, syncAll, syncOne, handleEvent,
-        quizWater: quizWaterFor, useWater: useWaterFor, useFert: useFertFor,
+        quizWater: quizWaterFor, quizFert: quizFertFor,
+        useWater: useWaterFor, useFert: useFertFor,
         addLedger, cardIds,
         reviewCard, openDeck, reviewEligibility, takePin, hasPin, armSelfTest, destroy,
     };

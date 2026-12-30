@@ -16,7 +16,7 @@ const pluginDir = join(here, "..");
 const require = createRequire(import.meta.url);
 
 const {buildStand, solvePageSize} = require(join(pluginDir, "src", "stand.js"));
-const {sampleCards, emptyCard, cardToParams} = require(join(pluginDir, "src", "cards.js"));
+const {sampleCards, emptyCard, cardToParams, FRUIT_FROM_STAGE, hasFruit} = require(join(pluginDir, "src", "cards.js"));
 const core = require(join(pluginDir, "src", "core.js"));
 
 let pass = 0;
@@ -79,11 +79,33 @@ check("cardToParams：骨架 / 叶色 / 果实 / 枯萎", () => {
     assert(p.skeleton === "n", "骨架应为 n，实际 " + p.skeleton);
     assert(p.affixFam === "nsuf", "词缀族应为 nsuf，实际 " + p.affixFam);
     assert(p.tone === core.affixTone("nsuf"), "叶色档位与词缀族不一致");
-    assert(p.fruits === 7 && p.picked === 2, "果实 / 已摘数量不对");
+    assert(p.fruits === 0 && p.picked === 2, "小树阶段不挂果；已摘数量仍保留");
     assert(p.growth === 0.5, "小树 growth 应为 0.5，实际 " + p.growth);
     assert(p.leafAmount === 0.5, "normal 档 leafAmount 应为 0.5");
     assert(Math.abs(p.wither - 0.4) < 1e-9, "逾期比例应直接驱动枯萎");
     assert(p.seed === "doc-1", "种子应取文档 ID");
+});
+
+check("挂果门槛：长成「大树」之前不显示果子，大树及以后才结果", () => {
+    assert(FRUIT_FROM_STAGE === "大树", "挂果门槛应是「大树」");
+    const all = core.STAGES.map((s) => s.name);
+    const before = all.slice(0, all.indexOf(FRUIT_FROM_STAGE));
+    const since = all.slice(all.indexOf(FRUIT_FROM_STAGE));
+    before.concat(since).forEach((stage) => {
+        const c = emptyCard("normality", "doc-fruit-" + stage);
+        c.stage = stage;
+        c.leafTier = "full";
+        c.refs = 5;
+        const p = cardToParams(c);
+        const t = core.generateTree(Object.assign({}, p, {lod: "detail", withSoil: true}));
+        const fruitPrims = t.prims.filter((q) => q.k === "fruit");
+        const wantFruit = since.includes(stage);
+        assert(hasFruit(stage) === wantFruit, "hasFruit(" + stage + ") 不对");
+        assert(p.fruits === (wantFruit ? 5 : 0), stage + " 的果实参数不对");
+        assert(wantFruit ? fruitPrims.length > 0 : fruitPrims.length === 0, stage + " 的果子图元数量不对");
+        assert(wantFruit ? t.fruits.length > 0 : t.fruits.length === 0, stage + " 的果实热区数量不对");
+        assert(t.stats.shown === (wantFruit ? 5 : 0), stage + " 的显示果实统计不对");
+    });
 });
 
 check("cardToParams：未知词性 / 未知词缀 / 越界值都有兜底", () => {

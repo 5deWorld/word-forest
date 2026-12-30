@@ -219,7 +219,8 @@ check("同日多次评分：每次有效攒次数都按掌握度调 thirst（cla
 });
 
 check("useWater：攒几次就能连浇几次，同日不限次数", () => {
-    let c = card();
+    /* 大树阶段门槛 12，连浇 6 次不会先撞上「水已满」守卫 */
+    let c = card({grow: Object.assign(G.newGrow(), {stage: 3})});
     /* 攒 6 次 → 连浇 6 次，同日不设上限 */
     for (let i = 0; i < 6; i++) {
         c = G.bankWater(c, "good", "2026-12-16", NOW + i * 1000).card;
@@ -270,7 +271,8 @@ check("攒次数 + 手动浇水：双满仍正常升阶段", () => {
 /* ---- 答题浇水（quizWater）：每天上限 3 次、答错不占名额 ---- */
 
 check("quizWater：答对立刻浇水，每天最多 3 次，跨天归零", () => {
-    let c = card();
+    /* thirst +4 → 有效门槛 7，避免第 4 次先撞上「水已满」守卫 */
+    let c = card({grow: Object.assign(G.newGrow(), {thirst: 4})});
     const one = G.quizWater(c, true, "2026-12-16", NOW);
     eq([one.counted, one.grow.water, one.grow.quizToday, one.grow.bank],
         [true, 1, 1, 0], "答对 water+1，不消耗 bank");
@@ -299,7 +301,8 @@ check("quizWater：答错不浇水、不占名额，只停枯", () => {
 });
 
 check("quizWater 与 useWater 共用当日浇水展示计数，但只有答题受 3 次上限", () => {
-    let c = card({grow: Object.assign(G.newGrow(), {bank: 10, fertBank: 99})});
+    /* 大树阶段门槛 12，合计 8 次浇水仍未满，专注验证当日计数与上限 */
+    let c = card({grow: Object.assign(G.newGrow(), {stage: 3, bank: 10, fertBank: 99})});
     /* 次数浇水 5 次（无上限） */
     for (let i = 0; i < 5; i++) {
         c = G.useWater(c, "2026-12-16", NOW + i * 1000).card;
@@ -316,13 +319,38 @@ check("quizWater 与 useWater 共用当日浇水展示计数，但只有答题�
 
 /* ---- 施肥次数（fertBank）：闪卡攒、消耗、无上限 ---- */
 
-check("bankWater：一次评分同时攒浇水次数和施肥次数", () => {
+check("bankWater：每次评分只攒浇水次数，不再送施肥次数", () => {
     const c0 = card({grow: G.newGrow()});   /* 从 0 开始看清楚两种次数 */
     let c = c0;
     ["again", "hard", "good", "easy"].forEach((r, i) => {
         c = G.bankWater(c, r, "2026-12-16", NOW + i * 1000).card;
     });
-    eq([c.grow.bank, c.grow.fertBank], [4, 4], "4 次评分 → 浇水次数 4、施肥次数 4");
+    eq([c.grow.bank, c.grow.fertBank], [4, 0], "4 次评分 → 浇水次数 4、施肥次数 0");
+});
+
+check("quizFert：答对填空题攒施肥次数，每棵树每天最多 3 次", () => {
+    let c = card({grow: G.newGrow()});
+    /* 答错不攒、不占名额 */
+    const wrong = G.quizFert(c, false, "2026-12-16", NOW);
+    eq([wrong.counted, wrong.grow.fertBank, wrong.grow.fertEarnToday], [false, 0, 0],
+        "答错不攒施肥次数、不占当日名额");
+    /* 同一天连答对 4 次，只算前 3 次 */
+    [0, 1, 2, 3].forEach((i) => {
+        c = G.quizFert(c, true, "2026-12-16", NOW + (i + 1) * 1000).card;
+    });
+    eq([c.grow.fertBank, c.grow.fertEarnToday], [3, 3], "每天最多攒 3 次施肥次数");
+    const capped = G.quizFert(c, true, "2026-12-16", NOW + 5000);
+    eq([capped.counted, capped.reason, capped.grow.fertBank], [false, "today", 3],
+        "当日第 4 次答对不攒、不涨库存");
+    /* 跨天归零，可以继续攒（库存无上限） */
+    c = G.quizFert(c, true, "2026-12-17", NOW + 6000).card;
+    eq([c.grow.fertBank, c.grow.fertEarnToday], [4, 1], "跨天重新可攒 3 次，库存累计不封顶");
+    /* 成材不再攒 */
+    const mature = Object.assign(card({grow: G.newGrow()}), {grow: Object.assign(G.newGrow(), {stage: 4})});
+    const m = G.quizFert(mature, true, "2026-12-16", NOW);
+    eq([m.counted, m.reason], [false, "mature"], "成材后不再攒施肥次数");
+    /* 只攒次数，不直接施肥、不升阶段 */
+    eq([c.grow.fert, c.stage], [0, "发芽"], "答对填空题只攒次数，不直接施肥或升级");
 });
 
 check("applyFert：消耗施肥次数，次数不足不施；无上限可连施", () => {
@@ -431,6 +459,10 @@ check("careAction：攒了次数才标可浇水 / 可施肥，两者互斥", () 
         c = G.useWater(c, "2026-12-16", NOW + 3500 + i * 1000).card;
     }
     eq(G.progressOf(c.grow, "2026-12-16").unlocked, true, "浇水已满解锁施肥");
+    eq(G.careAction(c.grow, "2026-12-16").kind, "", "还没攒施肥次数时不标可施肥");
+    ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"].forEach((d, i) => {
+        c = G.quizFert(c, true, d, NOW + 2400 + i * 1000).card;
+    });
     eq(G.careAction(c.grow, "2026-12-16").kind, "fert", "解锁且攒了施肥次数 → 标可施肥");
     eq(G.careAction(c.grow, "2026-12-16").fert, 4, "带出施肥次数");
     c = G.newGrow();
@@ -438,6 +470,20 @@ check("careAction：攒了次数才标可浇水 / 可施肥，两者互斥", () 
     c.bank = 9;
     c.fertBank = 9;
     eq(G.careAction(c, "2026-12-16").kind, "", "成材不再标可照料");
+});
+
+check("浇水已满门槛：两条浇水路都不计数、不消耗浇水次数、返回 water-full", () => {
+    const c = card({grow: Object.assign(G.newGrow(), {water: 3, bank: 5, quizToday: 0, fertBank: 2})});
+    const byCount = G.useWater(c, "2026-12-16", NOW);
+    eq([byCount.counted, byCount.reason, byCount.grow.bank, byCount.grow.water],
+        [false, "water-full", 5, 3], "次数浇水被挡：不扣 bank、water 不变");
+    const byQuiz = G.quizWater(c, true, "2026-12-16", NOW);
+    eq([byQuiz.counted, byQuiz.reason, byQuiz.grow.quizToday, byQuiz.grow.water],
+        [false, "water-full", 0, 3], "答题浇水被挡：不占今日名额、water 不变");
+    eq(byQuiz.grow.lastCare, c.grow.lastCare, "无效浇水不刷新照料时间");
+    const fert = G.applyFert(byCount.card, "2026-12-16", NOW + 1000);
+    eq([fert.counted, fert.leveled, G.stageName(fert.card.grow)],
+        [true, true, "幼苗"], "改点施肥即可正常升级");
 });
 
 console.log("双轨成长：" + pass + " 项通过，" + fails.length + " 项失败");
