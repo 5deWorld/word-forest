@@ -416,6 +416,30 @@ check("thirst 有上下限：连刷 again 不拉爆，easy 最多省 1 次", () 
     eq(G.progressOf(easy.grow).waterNeed, 2, "3 − 1 = 2");
 });
 
+check("careAction：攒了次数才标可浇水 / 可施肥，两者互斥", () => {
+    let c = Object.assign(card(), {grow: G.newGrow()});
+    eq(G.careAction(c.grow, "2026-12-16").kind, "", "都没攒次数时不标");
+    c = G.bankWater(c, "good", "2026-12-16", NOW).card;
+    eq(G.careAction(c.grow, "2026-12-16").kind, "water", "有 bank 时标可浇水");
+    eq(G.careAction(c.grow, "2026-12-16").water, 1, "带出浇水次数");
+    c = G.useWater(c, "2026-12-16", NOW + 1000).card;
+    eq(G.careAction(c.grow, "2026-12-16").kind, "", "浇掉后 bank 归零，不再标");
+    c = G.bankWater(c, "good", "2026-12-16", NOW + 2000).card;
+    eq(G.careAction(c.grow, "2026-12-16").kind, "water", "浇水未满不标施肥");
+    for (let i = 0; i < 2; i++) {
+        c = G.bankWater(c, "good", "2026-12-16", NOW + 3000 + i * 1000).card;
+        c = G.useWater(c, "2026-12-16", NOW + 3500 + i * 1000).card;
+    }
+    eq(G.progressOf(c.grow, "2026-12-16").unlocked, true, "浇水已满解锁施肥");
+    eq(G.careAction(c.grow, "2026-12-16").kind, "fert", "解锁且攒了施肥次数 → 标可施肥");
+    eq(G.careAction(c.grow, "2026-12-16").fert, 4, "带出施肥次数");
+    c = G.newGrow();
+    c.stage = 4;
+    c.bank = 9;
+    c.fertBank = 9;
+    eq(G.careAction(c, "2026-12-16").kind, "", "成材不再标可照料");
+});
+
 console.log("双轨成长：" + pass + " 项通过，" + fails.length + " 项失败");
 if (fails.length) {
     fails.forEach((f) => console.error("  ✗ " + f));

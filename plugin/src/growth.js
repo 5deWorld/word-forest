@@ -122,6 +122,26 @@ const progressOf = (grow, today) => {
     };
 };
 
+/**
+ * 林分视图的「可照料」判定：这棵树现在能不能用攒下的次数推进成长。
+ * 浇水未满有效门槛且有浇水次数 → water；浇水已满解锁施肥且有施肥次数 → fert。
+ * 两条互斥（施肥需先浇满，所以同一时刻只需要一个角标）；成材返回空。
+ * 返回 water / fert 余额供悬停提示与筛选计数复用。
+ */
+const careAction = (grow, today) => {
+    const g = progressOf(grow, today);
+    if (g.mature) {
+        return {kind: "", water: g.bank, fert: g.fertBank};
+    }
+    if (g.unlocked && g.fertBank > 0) {
+        return {kind: "fert", water: g.bank, fert: g.fertBank};
+    }
+    if (!g.unlocked && g.bank > 0) {
+        return {kind: "water", water: g.bank, fert: g.fertBank};
+    }
+    return {kind: "", water: g.bank, fert: g.fertBank};
+};
+
 /** 距最近一次照料超过宽限期才枯；新卡 / 没照料过的卡不枯。 */
 const overdueOf = (grow, nowMs) => {
     const g = growOf(grow);
@@ -309,6 +329,6 @@ module.exports = {
     THIRST_DELTA, THIRST_MIN, THIRST_MAX, QUIZ_WATER_MAX, clampThirst,
     newGrow, growOf, clampStage, stageName, leafTierOf, isMature,
     bankTodayOf, waterTodayOf, quizTodayOf,
-    needOf, waterNeedOf, progressOf, overdueOf, applyToCard,
+    needOf, waterNeedOf, progressOf, careAction, overdueOf, applyToCard,
     bankWater, quizWater, useWater, applyWater, applyFert, touch,
 };

@@ -64,7 +64,7 @@
 
 - GitHub：https://github.com/5deWorld/word-forest
 - AtomGit：https://atomgit.com/muji_a/word-forest
-- 插件名 `word-forest`，显示名「词林」，当前版本 **1.4.0**（见 `plugin/plugin.json`）。
+- 插件名 `word-forest`，显示名「词林」，当前版本 **1.5.0**（见 `plugin/plugin.json`）。
 
 ## 许可证
 

@@ -159,6 +159,60 @@
     pointer-events: none;
 }
 
+/* 页脚的「全部 / 可浇水 / 可施肥」筛选 */
+.wf-care-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 11px;
+    color: var(--b3-theme-on-surface-light);
+}
+
+.wf-care-bar-label {
+    white-space: nowrap;
+}
+
+.wf-care-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0 6px;
+    border: 1px solid var(--b3-border-color);
+    border-radius: 3px;
+    background: var(--b3-theme-background);
+    color: var(--b3-theme-on-surface);
+    font-family: inherit;
+    font-size: 11px;
+    line-height: 17px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.wf-care-chip--water::before,
+.wf-care-chip--fert::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #6fb7d9;
+}
+
+.wf-care-chip--fert::before {
+    background: #c9a66b;
+}
+
+.wf-care-chip--on {
+    border-color: var(--b3-theme-primary);
+    background: var(--b3-theme-primary-light);
+    color: var(--b3-theme-on-primary);
+}
+
+.wf-care-chip:disabled {
+    cursor: default;
+    opacity: .5;
+}
+
 .wf-hot {
     position: absolute;
     padding: 0;
@@ -219,6 +273,11 @@
 
 .wf-tip-need {
     color: var(--b3-theme-on-surface);
+}
+
+.wf-tip-care {
+    color: var(--b3-theme-primary);
+    font-weight: 600;
 }
 
 /* ---------- 详情 ---------- */

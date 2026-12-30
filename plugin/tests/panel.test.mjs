@@ -1475,6 +1475,55 @@ await check("详情：没水时写明强化复习同时送浇水次数与施肥�
     assert(textOf(note).includes("施肥次数"), "界面写明同时送施肥次数");
 });
 
+await check("林分视图：全部 / 可浇水 / 可施肥筛选，不打角标", async () => {
+    const {host, store, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    const list = Object.values(store.data.cards);
+    eq(list.length, 3, "种下 3 棵树");
+    const byWord = (w) => list.find((c) => c.word === w);
+    /* analyze 攒了 3 次浇水次数；analysis 浇满门槛、攒了 2 次施肥次数；figure out 没有次数 */
+    byWord("analyze").grow.bank = 3;
+    byWord("analysis").grow.water = 3;
+    byWord("analysis").grow.fertBank = 2;
+    panel.render();
+
+    eq(byClass(host, "wf-care-mark").length, 0, "林分不打角标，保持整体美观");
+    const chips = byClass(host, "wf-care-chip");
+    assert(chips.some((c) => c._text === "全部 3"), "有「全部」按钮显示全量棵数");
+    assert(chips.some((c) => c._text === "可浇水 1"), "计数显示可浇水 1 棵");
+    assert(chips.some((c) => c._text === "可施肥 1"), "计数显示可施肥 1 棵");
+    assert(chips.find((c) => c._text === "全部 3")._classes.has("wf-care-chip--on"), "默认全量林分，「全部」高亮");
+
+    /* 悬停提示补上可浇水 / 可施肥次数 */
+    const hotAnalyze = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
+    hotAnalyze.dispatch("mouseenter");
+    assert(textOf(byClass(host, "wf-tip")[0]).includes("可浇水 3 次"), "悬停提示写明可浇水次数");
+
+    /* 一键筛选：只看可浇水 → 点「全部」返回全量 */
+    chips.find((c) => c._text === "可浇水 1").click();
+    const filtered = byClass(host, "wf-hot");
+    eq(filtered.length, 1, "筛选后林分只画可浇水的 1 棵");
+    assert(String(filtered[0].attrs["aria-label"] || "").startsWith("analyze"), "筛出的正是 analyze");
+    assert(byClass(host, "wf-care-chip").find((c) => c._text === "可浇水 1")._classes.has("wf-care-chip--on"),
+        "当前筛选按钮高亮");
+    byClass(host, "wf-care-chip").find((c) => c._text === "全部 3").click();
+    eq(byClass(host, "wf-hot").length, 3, "点「全部」返回全量林分");
+    assert(byClass(host, "wf-care-chip").find((c) => c._text === "全部 3")._classes.has("wf-care-chip--on"),
+        "返回后「全部」恢复高亮");
+
+    /* 可施肥筛选后再点同一按钮也能返回全量 */
+    byClass(host, "wf-care-chip").find((c) => c._text === "可施肥 1").click();
+    eq(byClass(host, "wf-hot").length, 1, "只看可施肥的 1 棵");
+    assert(String(byClass(host, "wf-hot")[0].attrs["aria-label"] || "").startsWith("analysis"), "筛出 analysis");
+    byClass(host, "wf-care-chip").find((c) => c._text === "可施肥 1").click();
+    eq(byClass(host, "wf-hot").length, 3, "再点一次返回全量");
+});
+
 /* ------------------------------------------------------------------ */
 
 console.log("面板种下与浇水流程：" + pass + " 项通过，" + fails.length + " 项失败");

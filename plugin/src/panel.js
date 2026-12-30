@@ -148,6 +148,7 @@ const createPanel = (ctx) => {
     let fxTimer = null;
     let tip = null;
     let statusEl = null;
+    let careBarEl = null;
     let pagerEl = null;
     let metricsEl = null;
     let infoEl = null;
@@ -163,6 +164,8 @@ const createPanel = (ctx) => {
     let gardenSize = null;  // {width, height}
 
     let page = 1;
+    /** 林分视图的「只看可照料」筛选："" 全部 | "water" 可浇水 | "fert" 可施肥。 */
+    let careFilter = "";
     let mode = "stand";          // 'stand' 林分 | 'detail' 单树详情 | 'preview' 扫描预览 | 'review' 浇水复习
     let detailCard = null;
     let sampleCache = null;
@@ -198,6 +201,60 @@ const createPanel = (ctx) => {
 
     /** 当前是否处于「思源闪卡主导」模式。legacy 下所有旧路径照旧。 */
     const fcOn = () => !!(flashcard && typeof flashcard.isOn === "function" && flashcard.isOn());
+
+    /** 全园可浇水 / 可施肥的树数（不受当前筛选影响）。 */
+    const careCounts = () => {
+        const out = {water: 0, fert: 0, all: 0};
+        if (cards().source !== "garden") {
+            return out;
+        }
+        cards().list.forEach((c) => {
+            const k = growth.careAction(c.grow, today()).kind;
+            if (k === "water" || k === "fert") {
+                out[k]++;
+                out.all++;
+            }
+        });
+        return out;
+    };
+
+    /** 页脚的「全部 / 可浇水 / 可施肥」筛选：树多时不用逐页翻找攒了次数的树。 */
+    const renderCareBar = () => {
+        if (!careBarEl) {
+            return;
+        }
+        careBarEl.replaceChildren();
+        const counts = careCounts();
+        const total = cards().list.length;
+        const note = h("span", "wf-care-bar-label", "林分筛选");
+        careBarEl.appendChild(note);
+        const pick = (kind) => {
+            careFilter = kind;
+            page = 1;
+            mode = "stand";
+            detailCard = null;
+            review = null;
+            render();
+        };
+        const chips = [
+            ["all", "全部", total, false, "返回全量林分视图"],
+            ["water", "可浇水", counts.water, true, "只看可浇水的树"],
+            ["fert", "可施肥", counts.fert, true, "只看可施肥的树"],
+        ];
+        chips.forEach(([kind, label, n, filterable, tip]) => {
+            const chip = h("button", "wf-care-chip wf-care-chip--" + kind
+                + ((careFilter || "all") === kind ? " wf-care-chip--on" : ""), label + " " + n);
+            chip.type = "button";
+            chip.disabled = filterable && n <= 0;
+            chip.title = filterable
+                ? (n > 0 ? (tip + "（" + n + " 棵）") : ("当前没有" + label + "的树"))
+                : tip;
+            chip.addEventListener("click", () => {
+                pick(filterable ? (careFilter === kind ? "" : kind) : "");
+            });
+            careBarEl.appendChild(chip);
+        });
+    };
 
     /* ---------- 渲染：状态栏 ---------- */
 
@@ -446,7 +503,10 @@ const createPanel = (ctx) => {
         const {list} = cards();
         const s = store.data.settings || {};
         const size = measureGarden();
-        const model = buildStand(list, {
+        const shown = careFilter
+            ? list.filter((c) => growth.careAction(c.grow, today()).kind === careFilter)
+            : list;
+        const model = buildStand(shown, {
             width: size.width,
             height: size.height,
             /* 天空带：带内不放树，悬停提示落在这里；背景画天空 + 远山 */
@@ -504,6 +564,7 @@ const createPanel = (ctx) => {
         /* 林分视图不显示树对应的文字/字母标签；单词靠悬停提示与点击详情查看 */
         labelLayer.replaceChildren();
 
+        renderCareBar();
         renderPager(model);
         renderMetrics(model);
         infoEl.hidden = true;
@@ -600,14 +661,19 @@ const createPanel = (ctx) => {
         if (g) {
             g.classList.add("wf-on");
         }
+        const card = cardById(t.info.cardId);
         stage.classList.add("wf-dim");
         tip.replaceChildren();
         tip.appendChild(h("span", "wf-tip-word", t.info.word));
         tip.appendChild(h("span", "wf-tip-sub",
             [t.info.stage, t.info.pos, t.info.fam ? ("林分 " + t.info.fam) : ""].filter(Boolean).join(" · ")));
-        const card = cardById(t.info.cardId);
         if (card) {
             tip.appendChild(h("span", "wf-tip-sub wf-tip-need", nextStepNeed(card.grow).short));
+            const act = growth.careAction(card.grow, today());
+            if (act.kind) {
+                tip.appendChild(h("span", "wf-tip-sub wf-tip-care",
+                    act.kind === "water" ? ("可浇水 " + act.water + " 次") : ("可施肥 " + act.fert + " 次")));
+            }
         }
         tip.hidden = false;
     };
@@ -1753,8 +1819,10 @@ const createPanel = (ctx) => {
         root.appendChild(previewEl);
 
         footEl = h("div", "wf-foot");
+        careBarEl = h("div", "wf-care-bar");
         pagerEl = h("div", "wf-pager");
         metricsEl = h("div", "wf-metrics");
+        footEl.appendChild(careBarEl);
         footEl.appendChild(pagerEl);
         footEl.appendChild(metricsEl);
         root.appendChild(footEl);
