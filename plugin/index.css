@@ -210,6 +210,10 @@
     color: var(--b3-theme-on-surface-light);
 }
 
+.wf-tip-need {
+    color: var(--b3-theme-on-surface);
+}
+
 /* ---------- 详情 ---------- */
 
 .wf-info {
@@ -236,6 +240,14 @@
 .wf-row-k {
     flex: 0 0 42px;
     color: var(--b3-theme-on-surface-light);
+}
+
+.wf-row--next .wf-row-k {
+    flex-basis: 66px;
+}
+
+.wf-row--next .wf-row-v {
+    color: var(--b3-theme-on-surface);
 }
 
 .wf-row-v {

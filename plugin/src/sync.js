@@ -107,25 +107,36 @@ const createSync = (ctx) => {
     /* ---------- 读卡包：快照与钉卡的唯一数据源 ---------- */
 
     /**
-     * 卡包 ID：优先用配置里记的；没有就按卡包名找回来（老数据 / 卡包被重建过）。
-     * 找不到返回 ""，调用方据此当作「园里没有闪卡」。
+     * 卡包 ID：校验配置里记的 ID 是否仍在内核卡包列表里，失效就按卡包名找回并自愈。
+     *
+     * 3.9.x 的「词林」卡包在闪卡 V2 下是旧卡包适配层；一旦在思源里重建卡包 / 重新制卡，
+     * 内核给的 deckID（review_sets.legacy_deck_id）会换掉，而插件配置里存的还是旧 ID。
+     * 若直接拿旧 ID 去读卡包，兼容层按 LegacyReviewSetID(旧 ID) 过滤会得到空列表，
+     * 随后补制卡又触发 `flashcard entity was not found`（内核 legacyReviewSet 找不到复习集）。
+     * 所以每次都拿 getRiffDecks 对一次账：列表非空且缓存 ID 不在其中 → 按名称更新缓存。
+     * 列表为空 / 接口失败 / 找不到同名卡包时保守保留原值，不误清配置。
      */
     const resolveDeckID = async () => {
         const c = cfg();
         if (!c) {
             return "";
         }
-        if (c.deckID) {
+        let list = [];
+        try {
+            const decks = await api.getRiffDecks();
+            list = Array.isArray(decks) ? decks : [];
+        } catch (e) {
+            return c.deckID || "";
+        }
+        if (c.deckID && (!list.length || list.some((d) => d && d.id === c.deckID))) {
             return c.deckID;
         }
-        const decks = await api.getRiffDecks();
-        const list = Array.isArray(decks) ? decks : [];
         const found = list.find((d) => d && d.name === c.deckName);
         if (found && found.id) {
             c.deckID = found.id;
             return found.id;
         }
-        return "";
+        return c.deckID || "";
     };
 
     /**

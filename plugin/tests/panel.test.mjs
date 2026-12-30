@@ -1361,6 +1361,50 @@ await check("一天可浇多次：详情显示今日额度与上限，按钮按�
     assert(buttonByText(host, "次数浇水（可浇 5 次）").disabled !== true, "无每日上限，按钮应可用");
 });
 
+await check("距下一阶段：林分悬停与单树详情直接显示还需浇水次数", async () => {
+    resetGarden();
+    const plugin = makePlugin();
+    const store = createStore(plugin);
+    await store.load();
+    store.data.garden = Object.assign({}, GARDEN);
+    const flashcard = {
+        isOn: () => true,
+        ensureBound: async () => ({added: 0}),
+        quizWater: () => ({counted: true, action: "water", reason: "ok", leveled: false}),
+        useWater: () => ({action: "water", counted: true, leveled: false}),
+        useFert: () => ({action: "fert", counted: true, reason: "ok", leveled: false}),
+    };
+    const panel = createPanel({store, app: {}, flashcard, today: T0});
+    const host = makeEl("div");
+    panel.mount(host);
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+    const id = Object.keys(store.data.cards)[0];
+    const hot = byClass(host, "wf-hot").find((b) => String(b.attrs["aria-label"] || "").startsWith("analyze"));
+    assert(hot, "林分里应有 analyze");
+    hot.dispatch("mouseenter");
+    assert(textOf(byClass(host, "wf-tip")[0]).includes("还需浇水 3 次"), "悬停应显示还需浇水 3 次");
+    hot.click();
+    await tick();
+    const rowOf = (key) => byClass(host, "wf-row").find((r) => r.children[0] && r.children[0]._text === key);
+    assert(rowOf("距下一阶段"), "详情应有「距下一阶段」行");
+    assert(textOf(rowOf("距下一阶段")).includes("还需浇水 3 次，浇满后再施肥 1 次"), "详情应显示浇水与施肥差值");
+    /* 掌握度变渴：门槛 3 → 5，差值跟着变 */
+    store.data.cards[id].grow.thirst = 2;
+    panel.render();
+    assert(textOf(rowOf("距下一阶段")).includes("还需浇水 5 次"), "有效门槛变化后差值应跟着变");
+    /* 浇水已满，只差施肥 */
+    Object.assign(store.data.cards[id].grow, {thirst: 0, water: 3, fert: 0});
+    panel.render();
+    assert(textOf(rowOf("距下一阶段")).includes("浇水已满，还需施肥 1 次"), "浇水满后应只提示施肥");
+    /* 成材封顶 */
+    store.data.cards[id].grow.stage = 4;
+    panel.render();
+    assert(textOf(rowOf("距下一阶段")).includes("已封顶"), "成材后应显示封顶");
+});
+
 /* ------------------------------------------------------------------ */
 
 console.log("面板种下与浇水流程：" + pass + " 项通过，" + fails.length + " 项失败");

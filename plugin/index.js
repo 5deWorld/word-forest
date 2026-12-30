@@ -3734,6 +3734,27 @@
                 
             /* ---------- 悬停：高亮这一棵，其余压暗，浮出词形 ---------- */        
                 
+            /** 距下一阶段还差几次浇水 / 施肥（含掌握度调整后的有效门槛），详情与悬停共用。 */        
+            const nextStepNeed = (grow) => {        
+                const g = growth.progressOf(grow, today());        
+                if (g.mature) {        
+                    return {mature: true, water: 0, fert: 0, short: "已成材",        
+                        text: "已封顶，无需再浇"};        
+                }        
+                const water = Math.max(0, g.waterNeed - g.water);        
+                const fert = Math.max(0, g.fertNeed - g.fert);        
+                return {        
+                    mature: false,        
+                    water,        
+                    fert,        
+                    short: water > 0 ? ("还需浇水 " + water + " 次")        
+                        : ("浇水已满 · 还需施肥 " + fert + " 次"),        
+                    text: water > 0        
+                        ? ("还需浇水 " + water + " 次，浇满后再施肥 " + fert + " 次")        
+                        : ("浇水已满，还需施肥 " + fert + " 次"),        
+                };        
+            };        
+                
             const hover = (id, t) => {        
                 canvas.querySelectorAll("g.wf-on").forEach((g) => g.classList.remove("wf-on"));        
                 if (!id) {        
@@ -3750,6 +3771,10 @@
                 tip.appendChild(h("span", "wf-tip-word", t.info.word));        
                 tip.appendChild(h("span", "wf-tip-sub",        
                     [t.info.stage, t.info.pos, t.info.fam ? ("林分 " + t.info.fam) : ""].filter(Boolean).join(" · ")));        
+                const card = cardById(t.info.cardId);        
+                if (card) {        
+                    tip.appendChild(h("span", "wf-tip-sub wf-tip-need", nextStepNeed(card.grow).short));        
+                }        
                 tip.hidden = false;        
             };        
                 
@@ -3886,6 +3911,7 @@
                     ["叶量", card.leafTier],        
                     ["浇水", waterLine],        
                     ["施肥", fertLine],        
+                    ["距下一阶段", nextStepNeed(card.grow).text, "wf-row--next"],        
                     ["逾期", card.overdue > 0 ? Math.round(card.overdue * 100) + "%" : "无"],        
                     ["引用", card.refs + " 次（果 " + card.refs + " 颗，已摘 " + (card.pickedIdx || []).length + "）"],        
                     ["词根", card.root || "—"],        
@@ -3897,8 +3923,8 @@
                     /* legacy 仍要告诉用户「今天能不能浇」，那套调度提示原样保留。 */        
                     rows.push(["复习状态", waterStateText(card)]);        
                 }        
-                rows.forEach(([k, v]) => {        
-                    const r = h("div", "wf-row");        
+                rows.forEach(([k, v, cls]) => {        
+                    const r = h("div", "wf-row" + (cls ? " " + cls : ""));        
                     r.appendChild(h("span", "wf-row-k", k));        
                     r.appendChild(h("span", "wf-row-v", v));        
                     infoEl.appendChild(r);        
@@ -7421,25 +7447,36 @@
             /* ---------- 读卡包：快照与钉卡的唯一数据源 ---------- */        
                 
             /**        
-             * 卡包 ID：优先用配置里记的；没有就按卡包名找回来（老数据 / 卡包被重建过）。        
-             * 找不到返回 ""，调用方据此当作「园里没有闪卡」。        
+             * 卡包 ID：校验配置里记的 ID 是否仍在内核卡包列表里，失效就按卡包名找回并自愈。        
+             *        
+             * 3.9.x 的「词林」卡包在闪卡 V2 下是旧卡包适配层；一旦在思源里重建卡包 / 重新制卡，        
+             * 内核给的 deckID（review_sets.legacy_deck_id）会换掉，而插件配置里存的还是旧 ID。        
+             * 若直接拿旧 ID 去读卡包，兼容层按 LegacyReviewSetID(旧 ID) 过滤会得到空列表，        
+             * 随后补制卡又触发 `flashcard entity was not found`（内核 legacyReviewSet 找不到复习集）。        
+             * 所以每次都拿 getRiffDecks 对一次账：列表非空且缓存 ID 不在其中 → 按名称更新缓存。        
+             * 列表为空 / 接口失败 / 找不到同名卡包时保守保留原值，不误清配置。        
              */        
             const resolveDeckID = async () => {        
                 const c = cfg();        
                 if (!c) {        
                     return "";        
                 }        
-                if (c.deckID) {        
+                let list = [];        
+                try {        
+                    const decks = await api.getRiffDecks();        
+                    list = Array.isArray(decks) ? decks : [];        
+                } catch (e) {        
+                    return c.deckID || "";        
+                }        
+                if (c.deckID && (!list.length || list.some((d) => d && d.id === c.deckID))) {        
                     return c.deckID;        
                 }        
-                const decks = await api.getRiffDecks();        
-                const list = Array.isArray(decks) ? decks : [];        
                 const found = list.find((d) => d && d.name === c.deckName);        
                 if (found && found.id) {        
                     c.deckID = found.id;        
                     return found.id;        
                 }        
-                return "";        
+                return c.deckID || "";        
             };        
                 
             /**        

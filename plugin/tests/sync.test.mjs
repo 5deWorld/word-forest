@@ -570,6 +570,20 @@ await test("卡包 ID 丢了：按卡包名找回来再读快照", async () => {
     eq(store.data.flashcard.deckID, "deckX", "卡包 ID 已找回");
 });
 
+await test("卡包重建后缓存的旧 deckID 失效：自动切换新 ID，不对旧卡包补制", async () => {
+    const {store, sync, api, calls} = setup();
+    api.setV2("Active");
+    await sync.bind({notify: false});
+    /* 模拟用户在思源里重建「词林」卡包：内核只认新 ID，旧 deckID 已从列表消失。 */
+    api.setDecks([{id: "deckNew", name: "词林"}]);
+    calls.length = 0;
+    const r = await sync.reviewCard(ID);
+    eq([r.ok, r.deckID], [true, "deckNew"], "复习这张卡切到新卡包");
+    eq(store.data.flashcard.deckID, "deckNew", "新卡包 ID 写回配置");
+    assert(!calls.some((c) => c.startsWith("add:")), "没有拿失效 ID 去补制卡");
+    sync.destroy();
+});
+
 /* ---------- 思源 3.9.0 闪卡 V2：强化复习绕开每日排期额度 ---------- */
 
 await test("V2 active：reviewCard 开强化会话（cardIDs 只有这一张），不设钉卡", async () => {
