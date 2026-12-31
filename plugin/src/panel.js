@@ -14,7 +14,7 @@
  * store.data.cards 一个字节都不动。没种下之前面板显示示例词表，并在状态栏明说。
  */
 const core = require("./core.js");
-const {buildStand} = require("./stand.js");
+const {buildStand, timeOfDayAt} = require("./stand.js");
 const {sampleCards, cardToParams, FRUIT_FROM_STAGE, hasFruit} = require("./cards.js");
 const {listDocs, scanGarden} = require("./parser.js");
 const {mergeCards, previewGroups, pendingStats, sampleOf, freshCount} = require("./plant.js");
@@ -156,9 +156,11 @@ const createPanel = (ctx) => {
     let footEl = null;
     let previewEl = null;
     let scanBtn = null;
-    let syncBtn = null;
+    let reviewAllBtn = null;
     let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满
     let roRaf = 0;          // ResizeObserver 的下一帧回调句柄（同一帧只排一次）
+    let nightTimer = null;  // 昼夜自动切换：每 30s 看一次本机时间，跨到夜间/白天才重绘
+    let lastTimeOfDay = null;
     let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘
     /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，
        园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到
@@ -178,7 +180,7 @@ const createPanel = (ctx) => {
     /** 监听到新文档后台重扫后的待确认提示：{count, words}。仍走 pending → 确认种下。 */
     let newHint = null;
     let scanning = false;
-    let syncBusy = false;
+    let reviewAllBusy = false;
     let autoScanning = false;   // 后台重扫串行，避免连续建文档时几次扫描互相覆盖
     /** 复习卡状态：{cardId, kind, quiz, revealed, picked, result}。提交答案前不碰 store。
      *  闪卡模式下只有 kind='water'（答题浇水，认识/回忆），答对立刻浇水、每天 3 次；
@@ -304,36 +306,47 @@ const createPanel = (ctx) => {
             scanBtn.title = g ? "扫描园目录并预览解析结果" : "先选择园目录";
             scanBtn.textContent = scanning ? "扫描中…" : "扫描预览";
         }
-        if (syncBtn) {
+        if (reviewAllBtn) {
             const usable = !!g && source === "garden";
-            syncBtn.hidden = !usable;
-            syncBtn.disabled = !usable || syncBusy;
-            syncBtn.textContent = syncBusy ? "同步中…" : "同步闪卡";
-            syncBtn.title = "把新种下的词卡补进卡包（种下时会自动制卡，这里只作兜底）";
+            reviewAllBtn.hidden = !usable;
+            reviewAllBtn.disabled = !usable || reviewAllBusy;
+            reviewAllBtn.textContent = reviewAllBusy ? "打开中…" : "复习全部闪卡";
+            reviewAllBtn.title = "打开「词林」卡包的闪卡复习（按到期队列）；每复习一次给对应树攒一次浇水次数";
         }
     };
 
-    /** 同步闪卡（兜底）：种下时已自动制卡，这里只给失败重试 / 手动补制用。 */
-    const syncFlashcards = async () => {
-        if (!flashcard || syncBusy) {
+    /** 打开整个「词林」卡包的闪卡复习（按到期队列、不钉卡）；示例词表退回思源顶栏闪卡入口。 */
+    const openAllFlashcards = async () => {
+        if (flashcard && typeof flashcard.ensureBound === "function") {
+            /* 卡包 ID 还没写入配置（首次建包 / 上次制卡失败）时先静默补齐，openDeck 才拿得到 deckID */
+            try {
+                await flashcard.ensureBound({notify: false});
+            } catch (e) { /* 制卡补不齐不挡复习入口，照常往下尝试 */ }
+        }
+        if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {
             return;
         }
-        syncBusy = true;
+        const bar = (typeof document !== "undefined" && document.getElementById)
+            ? document.getElementById("barRiffCard") : null;
+        if (bar && typeof bar.click === "function") {
+            bar.click();
+        } else {
+            showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");
+        }
+    };
+
+    const reviewAllFlashcards = async () => {
+        if (reviewAllBusy) {
+            return;
+        }
+        reviewAllBusy = true;
         renderStatus();
         try {
-            const r = await flashcard.ensureBound();
-            mode = "stand";
-            review = null;
-            detailCard = null;
-            if (r && r.added) {
-                showMessage("已补制 " + r.added + " 张词卡的闪卡", 5000);
-            }
-        } catch (e) {
-            showMessage("同步闪卡失败：" + e.message, 6000, "error");
+            await openAllFlashcards();
+        } finally {
+            reviewAllBusy = false;
+            renderStatus();
         }
-        syncBusy = false;
-        renderStatus();
-        render();
     };
 
     /* ---------- 浇水 / 施肥动画（纯外观，不参与调度） ---------- */
@@ -518,6 +531,21 @@ const createPanel = (ctx) => {
      * 园区尺寸：首次测量后缓存复用。面板高度没变就不重测 —— 翻页、详情往返、
      * 浇水复习都不该让园区尺寸浮动，只有树的排布随成长变化。
      */
+    /**
+     * 当前主题：settings.timeOfDay 手动指定（"day"/"night"）优先，其次 ctx.timeOfDay（测试用），
+     * 默认按本机时间 —— 19:00 到次日 07:00 为夜间。
+     */
+    const currentTimeOfDay = () => {
+        const s = (store && store.data && store.data.settings) || {};
+        if (s.timeOfDay === "night" || s.timeOfDay === "day") {
+            return s.timeOfDay;
+        }
+        if (ctx.timeOfDay) {
+            return typeof ctx.timeOfDay === "function" ? ctx.timeOfDay() : ctx.timeOfDay;
+        }
+        return timeOfDayAt(typeof ctx.now === "function" ? ctx.now() : new Date());
+    };
+
     const measureGarden = () => {
         if (!gardenSize) {
             gardenSize = {
@@ -532,6 +560,8 @@ const createPanel = (ctx) => {
         const {list} = cards();
         const s = store.data.settings || {};
         const size = measureGarden();
+        const tod = currentTimeOfDay();
+        lastTimeOfDay = tod;
         const shown = careFilter
             ? list.filter((c) => growth.careAction(c.grow, today()).kind === careFilter)
             : list;
@@ -547,6 +577,7 @@ const createPanel = (ctx) => {
             aerialK: s.aerialK == null ? 1 : +s.aerialK,
             lod: s.lod !== false,
             mycelium: s.mycelium !== false,
+            timeOfDay: tod,
         });
         lastModel = model;
         page = model.paging.page;
@@ -599,6 +630,11 @@ const createPanel = (ctx) => {
         infoEl.hidden = true;
         tip.hidden = true;
         stage.classList.remove("wf-dim");
+        if (tod === "night") {
+            stage.classList.add("wf-night");
+        } else {
+            stage.classList.remove("wf-night");
+        }
 
         /* 页脚宽度一变（拖窄 dock）可能换行，高度跟着变；园子高度必须按换行后的
            实际 chrome 重算。否则内容会比面板高一截、冒出滚动条把宽度挤窄 → 闪烁。
@@ -988,10 +1024,10 @@ const createPanel = (ctx) => {
                         /* 卡还在，只是被闪卡状态挡住 —— 告诉用户去哪里恢复。 */
                         inactive: "这张卡目前在闪卡里处于暂停 / 埋藏 / 搁置状态，复习取不到它。"
                             + "请到闪卡管理里恢复这张卡（取消暂停 / 埋藏 / 搁置）后再点本按钮；"
-                            + "或点「复习全部闪卡」用其它卡攒浇水次数。",
+                            + "或点顶部的「复习全部闪卡」用其它卡攒浇水次数。",
                         /* 卡在闪卡里取不到（稍后编辑 / 冲突 / 未生成）—— 同样说清楚。 */
                         none: "这张卡当前无法进入复习（可能被标为稍后编辑、有冲突或还没生成好）。"
-                            + "请到闪卡管理里检查这张卡；或点「复习全部闪卡」用其它卡攒浇水次数。",
+                            + "请到闪卡管理里检查这张卡；或点顶部的「复习全部闪卡」用其它卡攒浇水次数。",
                     };
                     const tip = !r ? "打开闪卡复习失败"
                         : (tips[r.reason] || r.message || "打开闪卡复习失败");
@@ -1020,28 +1056,7 @@ const createPanel = (ctx) => {
             });
             actions.appendChild(water);
 
-            /* 复习整个词林卡包：按到期队列走，不钉卡（想只复习某棵树就用上面的按钮）。 */
-            const go = h("button", "wf-btn", "复习全部闪卡");
-            go.type = "button";
-            go.disabled = !own;
-            go.title = own
-                ? "打开词林卡包的闪卡复习（按到期队列，不钉卡）；每复习一次攒一次浇水次数，"
-                  + "没有上限，想浇几次由你决定。简单/良好让树更省水，困难/重试让它更渴；"
-                  + "施肥次数请答单词填空题获得"
-                : "示例词表没有对应闪卡 —— 先种下自己的词";
-            go.addEventListener("click", () => {
-                if (flashcard && typeof flashcard.openDeck === "function" && flashcard.openDeck()) {
-                    return;
-                }
-                const bar = (typeof document !== "undefined" && document.getElementById)
-                    ? document.getElementById("barRiffCard") : null;
-                if (bar && typeof bar.click === "function") {
-                    bar.click();
-                } else {
-                    showMessage("请点思源顶栏的闪卡按钮（或用闪卡快捷键）开始复习", 6000, "info");
-                }
-            });
-            actions.appendChild(go);
+            /* 整包复习入口统一放在顶部头部（「复习全部闪卡」），详情里只留针对这棵树的复习。 */
 
             /* ---- 按钮三：答单词填空题攒施肥次数 ----
                每棵树每天最多答对 3 次，答错不攒也不占名额；库存无上限，攒够后点「施肥」生效。 */
@@ -1441,16 +1456,18 @@ const createPanel = (ctx) => {
         renderStatus();
         const isPreview = mode === "preview" && pending;
         const quietFoot = mode === "detail" || mode === "review";
+        const hideFoot = !!isPreview || quietFoot;
         previewEl.hidden = !isPreview;
         stage.hidden = !!isPreview;
-        footEl.hidden = !!isPreview;
-        /* 详情/复习时隐藏页脚，但用 visibility 而非 display:none 保留布局高度 ——
-           stageHeight() 依赖 footEl.offsetHeight 求画布高度，页脚高度一缩水，返回林分后
-           分页求解就会变，页码跟着错。 */
-        if (quietFoot && !isPreview) {
-            footEl.classList.add("wf-foot--quiet");
+        footEl.hidden = hideFoot;
+        /* 详情/复习态页脚直接脱离布局（display:none），不再用 visibility 占位 ——
+           占位会在信息卡下方留一截看不见的空白。页脚内部 DOM（分页/指标/筛选）保持不动，
+           返回林分前这里已同步把 hidden 置回 false，stageHeight() 读到的 footEl.offsetHeight
+           与进详情前完全一致，分页高度不会变。wf-detail 类让信息卡撑满剩余高度。 */
+        if (hideFoot) {
+            root.classList.add("wf-detail");
         } else {
-            footEl.classList.remove("wf-foot--quiet");
+            root.classList.remove("wf-detail");
         }
         if (isPreview) {
             infoEl.hidden = true;
@@ -1539,7 +1556,7 @@ const createPanel = (ctx) => {
         /* 接入闪卡是必选项：种下后立刻把新词卡做成思源闪卡，不等用户点按钮。 */
         if (flashcard && merged.added.length) {
             flashcard.ensureBound().catch((e) => {
-                showMessage("自动制卡失败：" + e.message + "（可点「同步闪卡」重试）", 6000, "error");
+                showMessage("自动制卡失败：" + e.message + "（下次启动会自动重试，点「复习这张卡」也会补制）", 6000, "error");
             });
         }
     };
@@ -1897,10 +1914,10 @@ const createPanel = (ctx) => {
         scanBtn.type = "button";
         scanBtn.addEventListener("click", scan);
         actions.appendChild(scanBtn);
-        syncBtn = h("button", "wf-btn", "接入闪卡");
-        syncBtn.type = "button";
-        syncBtn.addEventListener("click", syncFlashcards);
-        actions.appendChild(syncBtn);
+        reviewAllBtn = h("button", "wf-btn", "复习全部闪卡");
+        reviewAllBtn.type = "button";
+        reviewAllBtn.addEventListener("click", reviewAllFlashcards);
+        actions.appendChild(reviewAllBtn);
         head.appendChild(actions);
         headEl = head;
         root.appendChild(head);
@@ -1965,6 +1982,17 @@ const createPanel = (ctx) => {
             });
             ro.observe(root);
         }
+        /* 昼夜切换不靠定时重排，只在「主题真的变了」的那一刻重画一次林分 */
+        if (typeof setInterval === "function") {
+            nightTimer = setInterval(() => {
+                if (root && mode === "stand" && currentTimeOfDay() !== lastTimeOfDay) {
+                    render();
+                }
+            }, 30000);
+            if (nightTimer && typeof nightTimer.unref === "function") {
+                nightTimer.unref();
+            }
+        }
         return root;
     };
 
@@ -2003,6 +2031,10 @@ const createPanel = (ctx) => {
 
     const destroy = () => {
         clearTimeout(resizeTimer);
+        if (nightTimer) {
+            clearInterval(nightTimer);
+            nightTimer = null;
+        }
         if (roRaf) {
             clearTimeout(roRaf);
             if (typeof cancelAnimationFrame === "function") {
@@ -2018,7 +2050,7 @@ const createPanel = (ctx) => {
         gardenSize = null;
         pending = null;
         review = null;
-        syncBusy = false;
+        reviewAllBusy = false;
         if (root && root.parentNode) {
             root.parentNode.removeChild(root);
         }

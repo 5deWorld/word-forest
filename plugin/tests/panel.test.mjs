@@ -269,7 +269,8 @@ const mountPanel = async (opt) => {
     const plugin = makePlugin();
     const store = createStore(plugin);
     await store.load();
-    const panel = createPanel({store, app: {}, today: (opt && opt.today) || T0});
+    const ctx = Object.assign({store, app: {}, today: (opt && opt.today) || T0}, (opt && opt.ctx) || {});
+    const panel = createPanel(ctx);
     const host = makeEl("div");
     panel.mount(host);
     return {plugin, store, panel, host};
@@ -1073,18 +1074,19 @@ await check("回归：进详情不清空页脚，返回后页码不变", async (
     const before = pagerText();
     const metricCount = metrics.children.length;
     assert(metricCount > 0, "林分态应有指标");
-    assert(!foot._classes.has("wf-foot--quiet"), "林分态页脚不应隐藏");
+    assert(!foot.hidden, "林分态页脚不应隐藏");
 
     byClass(host, "wf-hot")[0].click();
     await tick();
-    /* 关键不变量：详情态不能清空指标、不能给页脚 display:none ——
-       二者都会让 footEl.offsetHeight 缩水，stageHeight() 重算画布高度后分页就会错。 */
+    /* 关键不变量：详情态页脚脱离布局（不占空白），但内部指标/分页 DOM 不清空；
+       返回林分时先恢复 foot.hidden=false 再 renderStand，offsetHeight 不变、页码不变。 */
     assert(metrics.children.length === metricCount, "进详情不应清空指标栏（页脚高度须稳定）");
-    assert(foot._classes.has("wf-foot--quiet"), "详情态页脚应加 quiet 类（visibility 隐藏，保留高度）");
+    assert(foot.hidden === true, "详情态页脚应 hidden（display:none，不留空白占位）");
+    assert(host.children[0].classList.contains("wf-detail"), "详情态根节点应有 wf-detail 类让信息卡撑满");
 
     buttonByText(host, "返回林分").click();
     await tick();
-    assert(!foot._classes.has("wf-foot--quiet"), "返回林分后页脚应恢复");
+    assert(!foot.hidden, "返回林分后页脚应恢复显示");
     eq(pagerText(), before, "返回林分后页码信息应与进入详情前一致");
 });
 
@@ -1209,6 +1211,47 @@ await check("回归：窄面板不再把园子钉在 320 宽，园子高度不�
     assert(+wide.attrs.height === h0, "变宽后园子高度仍应不变（" + h0 + " → " + wide.attrs.height + "）");
 });
 
+await check("夜间景色：按时间/指定主题切换夜空背景，白天不受影响", async () => {
+    let hour = 12;
+    const {host, store, panel} = await mountPanel({ctx: {now: () => new Date(2026, 11, 31, hour, 0)}});
+    for (let i = 0; i < 40; i++) {
+        store.data.cards["id" + i] = emptyCard("w" + i, "d" + i);
+    }
+    const root = host.children[0];
+    root.clientHeight = 900;
+    root.offsetHeight = 900;
+    panel.render();
+
+    const stageOf = () => byClass(host, "wf-stage")[0];
+    const skyPaths = () => {
+        const svg = byClass(host, "wf-canvas")[0].children[0];
+        const g = (svg.children || []).find((c) => String(c.attrs && c.attrs.class || "") === "wf-sky");
+        return g ? g.children : [];
+    };
+    assert(!stageOf().classList.contains("wf-night"), "中午 12 点不应是夜间主题");
+    const daySkyCount = skyPaths().length;
+
+    hour = 22;
+    panel.render();
+    assert(stageOf().classList.contains("wf-night"), "22 点应是夜间主题（wf-night）");
+    const fills = skyPaths().map((p) => String(p.attrs.fill || ""));
+    assert(fills.includes("#0b142e") || fills.includes("#0b142e"), "夜空色带应出现，实际首色 " + fills[0]);
+        assert(nightSkyCountCheck(), "夜间天空图元应明显多于白天（星星+月亮）");
+
+    function nightSkyCountCheck() {
+        return skyPaths().length > daySkyCount;
+    }
+    /* 手动设置优先于时间：白天时间强制 night 也生效 */
+    hour = 12;
+    store.data.settings.timeOfDay = "night";
+    panel.render();
+    assert(stageOf().classList.contains("wf-night"), "settings.timeOfDay='night' 应强制夜间");
+
+    store.data.settings.timeOfDay = "day";
+    panel.render();
+    assert(!stageOf().classList.contains("wf-night"), "settings.timeOfDay='day' 应恢复白天");
+});
+
 await check("接入必选：确认种下后自动制卡（不等用户点按钮）", async () => {
     resetGarden();
     messages.length = 0;
@@ -1296,15 +1339,39 @@ await check("闪卡模式详情：浇水/施肥双轨进度与两个入口", asy
     waterBtn.click();
     await tick();
     eq(reviewed, [cardId], "点它应钉卡复习这棵树对应的闪卡");
-    const goBtn = buttonByText(host, "复习全部闪卡");
-    assert(goBtn, "应有复习全部闪卡入口");
+    assert(!buttonByText(byClass(host, "wf-info")[0], "复习全部闪卡"), "详情卡片里不应再重复放「复习全部闪卡」");
+    assert(buttonByText(byClass(host, "wf-head")[0], "复习全部闪卡"), "整包复习只留顶部头部入口");
+    const goBtn = buttonByText(byClass(host, "wf-head")[0], "复习全部闪卡");
     goBtn.click();
     await tick();
-    eq(reviewed, [cardId, "deck"], "复习全部闪卡应打开卡包复习（不钉卡）");
+    eq(reviewed, [cardId, "deck"], "点顶部的复习全部闪卡应打开卡包复习（不钉卡）");
     /* 施肥按钮：改为消耗次数，浇水未解锁时禁用 */
     const fertBtn = buttonByText(host, "施肥（可施 0 次）");
     assert(fertBtn, "应有施肥按钮（显示施肥次数）");
     assert(fertBtn.disabled === true, "浇水未解锁时施肥按钮应禁用");
+});
+
+await check("头部原「同步闪卡」位置放「复习全部闪卡」：林分态直接可点且不跳进详情", async () => {
+    const {host, store, panel} = await mountPanel();
+    store.data.garden = Object.assign({}, GARDEN);
+    panel.render();
+    buttonByText(host, "扫描预览").click();
+    await tick();
+    buttonByText(host, "确认种下").click();
+    await tick();
+
+    const scanBtn = buttonByText(host, "扫描预览");
+    const headActions = byClass(byClass(host, "wf-head")[0], "wf-actions")[0];
+    const headerBtns = headActions.children;
+    const idxScan = headerBtns.indexOf(scanBtn);
+    const headerGo = buttonByText(headActions, "复习全部闪卡");
+    assert(headerGo && headerBtns.indexOf(headerGo) === idxScan + 1, "复习全部闪卡应紧跟在头部扫描预览后面");
+    assert(headerGo.hidden === false && !headerGo.disabled, "种下后林分态头部按钮应可见可点");
+
+    headerGo.click();
+    await tick();
+    const info = byClass(host, "wf-info")[0];
+    assert(info.hidden === true, "从林分点头部复习全部闪卡不应打开单词详情");
 });
 
 await check("没水了复习这张卡：卡被埋/暂停/搁置或取不到时给出可操作提示", async () => {

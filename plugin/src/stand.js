@@ -26,8 +26,8 @@ const {
  * 现在把它做成一条真正的天空带：整片林子下移 `sky` 像素，带内没有任何树，
  * 提示永远落在天空里；同时把这条空白画成天空 + 远山（白天），不再是一片空。
  *
- * 昼夜切换**以后再加**：所有颜色都放在 SKY_THEMES 里，buildStand 收 `timeOfDay`，
- * 届时按「显示时间」选主题即可，图元结构不用动。现在只有 day。
+ * 昼夜主题都放在 SKY_THEMES 里，buildStand 收 `timeOfDay`（"day" / "night"）。
+ * 面板默认按本机时间选（timeOfDayAt：19:00–次日 07:00 为夜间），也可手动指定。
  * ============================================================ */
 const SKY_THEMES = {
     day: {
@@ -50,8 +50,53 @@ const SKY_THEMES = {
             {f: "#93b3a9", lift: 0.14, amp: 0.22, seed: 23, step: 30},
         ],
     },
-    /* night: {...} —— 以后按显示时间加在这里，结构与 day 一致即可 */
+    night: {
+        /** 夜空：天顶深靛蓝 → 地平线带一点暮光的蓝紫 */
+        top: "#0b142e",
+        bottom: "#2c3f66",
+        sun: null,
+        /** 月亮：银白本体 + 两层月晕 + 月海暗斑；位置与白天太阳一致 */
+        moon: {
+            f: "#f6f2dc",
+            halo: "#9db9ff",
+            spot: "#dcd7bf",
+            x: 0.86,
+            y: 0.32,
+            r: 10,
+            halos: [{k: 3.0, o: 0.10}, {k: 1.8, o: 0.2}],
+        },
+        /** 星星：固定种子，重绘位置不动；避开月亮附近 */
+        stars: {count: 44, seed: 20261231, maxY: 0.86},
+        /** 夜云：少量、低透明，免得压住星空 */
+        clouds: [
+            {x: 0.45, y: 0.34, s: 0.95},
+            {x: 0.25, y: 0.62, s: 0.7},
+        ],
+        cloud: {f: "#46557e", o: 0.34},
+        /** 夜色远山：越远越亮（月色雾气），越近越暗成剪影 */
+        hills: [
+            {f: "#2a3b63", lift: 0.66, amp: 0.3, seed: 3, step: 46},
+            {f: "#213152", lift: 0.38, amp: 0.26, seed: 11, step: 38},
+            {f: "#192540", lift: 0.14, amp: 0.22, seed: 23, step: 30},
+        ],
+    },
 };
+
+/** 夜间地面与大气色：棕土在夜色里会很突兀，换成深蓝灰土与蓝紫大气 */
+const NIGHT_GROUND = {top: "#253246", edge: mix("#253246", "#7f9bc7", 0.07), mycelium: "#7d99c4"};
+const NIGHT_SHADE = "#101d38";
+const NIGHT_HAZE = "#2b3d63";
+
+/** 本机时间 → 主题：19:00（含）到次日 07:00（不含）为夜间 */
+const NIGHT_FROM = 19;
+const DAY_FROM = 7;
+const timeOfDayAt = (d) => {
+    const date = d instanceof Date ? d : new Date(d);
+    const h = date.getHours();
+    return (h >= NIGHT_FROM || h < DAY_FROM) ? "night" : "day";
+};
+
+const normTheme = (t) => (t === "night" ? "night" : "day");
 
 /** 一条山脊：固定种子 + 正弦叠加，宽度方向平滑，封口到 bottomY（会被地面盖住）。 */
 const ridgePath = (W, baseY, amp, seed, step, bottomY) => {
@@ -76,6 +121,15 @@ const ridgePath = (W, baseY, amp, seed, step, bottomY) => {
     return dstr(cmds);
 };
 
+/** 四芒星：上下左右拉出尖角，中间内点收窄，远看去是闪一下的亮星 */
+const starBurstPath = (cx, cy, r) => {
+    const s = r * 0.24;
+    return dstr([
+        ["M", cx, cy - r], ["L", cx + s, cy - s], ["L", cx + r, cy], ["L", cx + s, cy + s],
+        ["L", cx, cy + r], ["L", cx - s, cy + s], ["L", cx - r, cy], ["L", cx - s, cy - s], ["Z"],
+    ]);
+};
+
 /** 一朵云 = 几个椭圆拼成的同一 path（一个 path 里多个子路径，一起 fill）。 */
 const cloudPath = (cx, cy, s) => dstr([]
     .concat(ellipse(cx, cy, 24 * s, 7.5 * s))
@@ -88,13 +142,13 @@ const cloudPath = (cx, cy, s) => dstr([]
  * @param {number} W        画布宽
  * @param {number} skyH     天空带高度（没有任何树落在这条带里）
  * @param {number} horizon  地平线 y（地面顶边）—— 天空一直铺到这里
- * @param {string} timeOfDay 主题名，现在只有 "day"
+ * @param {string} timeOfDay 主题名："day" 或 "night"（未知值回退 day）
  */
 const buildSky = (W, skyH, horizon, timeOfDay) => {
-    const th = SKY_THEMES[timeOfDay] || SKY_THEMES.day;
+    const th = SKY_THEMES[normTheme(timeOfDay)] || SKY_THEMES.day;
     const out = [];
     /* 天空：色带自上而下由天顶过渡到地平线；每条多画 0.6px 免得露出缝 */
-    const BANDS = 14;
+    const BANDS = 24;
     for (let i = 0; i < BANDS; i++) {
         const y0 = horizon * i / BANDS;
         const y1 = horizon * (i + 1) / BANDS + 0.6;
@@ -109,6 +163,46 @@ const buildSky = (W, skyH, horizon, timeOfDay) => {
         const cy = skyH * th.sun.y;
         out.push({k: "sun", f: th.sun.halo, o: th.sun.haloO, d: dstr(ellipse(cx, cy, th.sun.r * th.sun.haloK, th.sun.r * th.sun.haloK))});
         out.push({k: "sun", f: th.sun.f, d: dstr(ellipse(cx, cy, th.sun.r, th.sun.r))});
+    }
+    /* 月亮：两层月晕（先大后小）→ 月体 → 月海暗斑 */
+    if (th.moon) {
+        const m = th.moon;
+        const cx = W * m.x;
+        const cy = skyH * m.y;
+        (m.halos || []).forEach((hl) => {
+            out.push({k: "moon", f: m.halo, o: hl.o, d: dstr(ellipse(cx, cy, m.r * hl.k, m.r * hl.k))});
+        });
+        out.push({k: "moon", f: m.f, d: dstr(ellipse(cx, cy, m.r, m.r))});
+        out.push({k: "moon", f: m.spot, o: 0.5, d: dstr(ellipse(cx - m.r * 0.32, cy - m.r * 0.2, m.r * 0.28, m.r * 0.22))});
+        out.push({k: "moon", f: m.spot, o: 0.45, d: dstr(ellipse(cx + m.r * 0.26, cy + m.r * 0.3, m.r * 0.2, m.r * 0.16))});
+    }
+    /* 星星：固定种子随机撒点，避开月亮周围，免得和月晕糊在一起 */
+    if (th.stars) {
+        const rnd = mulberry32(th.stars.seed >>> 0);
+        const maxY = Math.max(8, Math.min(horizon - 12, skyH * th.stars.maxY));
+        const palette = ["#ffffff", "#dbe8ff", "#ffe9b8"];
+        const mcx = th.moon ? W * th.moon.x : -999;
+        const mcy = th.moon ? skyH * th.moon.y : -999;
+        const clearR = th.moon ? th.moon.r * 2.6 : 0;
+        let placed = 0;
+        for (let tries = 0; tries < th.stars.count * 6 && placed < th.stars.count; tries++) {
+            const x = r2(W * (0.04 + rnd() * 0.92));
+            const y = r2(3 + rnd() * maxY);
+            if (Math.hypot(x - mcx, y - mcy) < clearR) {
+                continue;
+            }
+            placed++;
+            if (placed % 7 === 1) {
+                out.push({k: "star", f: "#eef4ff", o: 0.9, d: starBurstPath(x, y, 2.6)});
+            } else {
+                out.push({
+                    k: "star",
+                    f: palette[Math.floor(rnd() * palette.length)],
+                    o: r2(0.35 + rnd() * 0.55),
+                    d: dstr(ellipse(x, y, 0.9 + rnd() * 0.6, 0.9 + rnd() * 0.6)),
+                });
+            }
+        }
     }
     /* 云 */
     (th.clouds || []).forEach((c) => {
@@ -332,8 +426,18 @@ const solvePageSize = (cards, W, opt) => {
  * @param {boolean} opt.mycelium   是否画地下菌丝
  * @param {number}  opt.sky        天空带高度（像素，默认 0 = 不启用）：整片林子下移这么多，
  *                                 带内不放树，渲染层在这里画天空与远山，悬停的单词提示也落在这里
- * @param {string}  opt.timeOfDay  天空主题（默认 "day"；昼夜切换以后再加，结构已留好）
+ * @param {string}  opt.timeOfDay  主题："day"（默认）或 "night"（夜空、月亮星星、暗地面、夜色透视）
  */
+/** 夜间调色：非纯色（如阴影的 rgba(...)）原样保留，hex 才做混色，避免 hex2rgb 算出 NaN */
+const nightTint = (f, dp, akF) => {
+    if (typeof f !== "string" || f[0] !== "#") {
+        return f;
+    }
+    const dark = mix(f, NIGHT_SHADE, 0.34);
+    const far = dp > 0 && akF > 0 ? clamp(dp * akF * 0.5, 0, 0.55) : 0;
+    return far > 0 ? mix(dark, NIGHT_HAZE, far) : dark;
+};
+
 const buildStand = (cards, opt) => {
     opt = opt || {};
     const W = +opt.width || 720;
@@ -341,6 +445,8 @@ const buildStand = (cards, opt) => {
     /* 天空带：整片林子下移这么多像素，带内不放树 —— 悬停的单词提示落在这里，不会盖住树苗。
        0 = 不启用（旧行为：树顶贴着画布上沿），面板渲染时传 SKY_H。 */
     const sky = Math.max(0, Math.round(+opt.sky || 0));
+    const timeOfDay = normTheme(opt.timeOfDay);
+    const isNight = timeOfDay === "night";
     const forestH = Htarget > 0 ? Math.max(0, Htarget - sky) : 0;
     const u = W / 720;
     const trees = [];
@@ -380,9 +486,10 @@ const buildStand = (cards, opt) => {
     const gy = L.gy + sky;
 
     /* 地面：整片连续，只有一种颜色（方案 §4.2：土地统一一色） */
-    ground.push({f: GROUND.top, d: dstr([["M", 0, gy], ["L", W, gy], ["L", W, H], ["L", 0, H], ["Z"]])});
+    const gTop = isNight ? NIGHT_GROUND.top : GROUND.top;
+    ground.push({f: gTop, d: dstr([["M", 0, gy], ["L", W, gy], ["L", W, H], ["L", 0, H], ["Z"]])});
     ground.push({
-        f: mix(GROUND.top, "#ffffff", 0.2),
+        f: isNight ? NIGHT_GROUND.edge : mix(GROUND.top, "#ffffff", 0.2),
         d: dstr([["M", 0, gy], ["L", W, gy], ["L", W - 10 * u, gy + 34 * u], ["L", 10 * u, gy + 34 * u], ["Z"]]),
     });
 
@@ -399,9 +506,21 @@ const buildStand = (cards, opt) => {
             /* rx / ry 只供测试与调试读取；渲染层只吃 d / f */
             rx: shadow.rx, ry: shadow.ry, sprout: shadow.sprout,
         });
-        /* 空气透视由「颜色」承担：远排更亮更灰更冷，不用半透明（半透明会把树糊成一片） */
+        /* 空气透视由「颜色」承担：远排更亮更灰更冷，不用半透明（半透明会把树糊成一片）。
+           夜间换成「夜色透视」：先把整体往深靛蓝压暗（保留色相、果实仍可辨），
+           远排再往夜色大气 #2b3d63 靠 —— 白天那套混 #cfe2ea 浅雾，夜里会把远树混成发白的雾树。 */
         const dp = L.R > 1 ? 1 - it.row / (L.R - 1) : 0;
-        if (akF > 0) {
+        if (isNight) {
+            t.prims = t.prims.map((p) => {
+                const q = Object.assign({}, p, {f: nightTint(p.f, dp, akF)});
+                if (q.g && Array.isArray(q.g.stops)) {
+                    q.g = Object.assign({}, q.g, {
+                        stops: q.g.stops.map((st) => [st[0], nightTint(st[1], dp, akF)]),
+                    });
+                }
+                return q;
+            });
+        } else if (akF > 0) {
             t.prims = aerialPrims(t.prims, dp, akF);
         }
         trees.push(Object.assign(t, {
@@ -444,7 +563,8 @@ const buildStand = (cards, opt) => {
                 const my = Math.max(y1, y2) + 10 * u + Math.abs(b.x - a.x) * 0.05;
                 myc.push({
                     d: dstr([["M", a.x, y1], ["Q", (a.x + b.x) / 2, my, b.x, y2]]),
-                    stroke: mix(GROUND.top, "#ffffff", 0.6), w: 1.5 * u, o: 0.8, fam: f,
+                    stroke: isNight ? NIGHT_GROUND.mycelium : mix(GROUND.top, "#ffffff", 0.6),
+                    w: 1.5 * u, o: isNight ? 0.45 : 0.8, fam: f,
                 });
             }
         });
@@ -465,8 +585,9 @@ const buildStand = (cards, opt) => {
     const model = {
         w: W, h: H, trees, labels, hotspots: hot, ground, mycelium: myc,
         /* 天空带图元（天空色带 + 太阳 + 云 + 远山）；sky=0 时为空数组，渲染层直接跳过 */
-        sky: sky > 0 ? buildSky(W, sky, gy, opt.timeOfDay) : [],
+        sky: sky > 0 ? buildSky(W, sky, gy, timeOfDay) : [],
         skyH: sky,
+        timeOfDay,
         layout: Object.assign({}, L, {gy, H}),
         paging: {total: N, per, pages, page, shown: slice.length, auto},
     };
@@ -474,4 +595,4 @@ const buildStand = (cards, opt) => {
     return model;
 };
 
-module.exports = {buildStand, solvePageSize, itemsOf, buildSky, SKY_THEMES};
+module.exports = {buildStand, solvePageSize, itemsOf, buildSky, SKY_THEMES, timeOfDayAt, NIGHT_GROUND};

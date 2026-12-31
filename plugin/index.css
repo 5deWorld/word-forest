@@ -436,10 +436,15 @@
     border-top: 1px solid var(--b3-border-color);
 }
 
-/* 详情/复习时隐藏页脚但保留它的布局高度（visibility 不占 display 的流程除外）——
-   stageHeight() 用 footEl.offsetHeight 反推画布高度，页脚高度一变，返回林分后分页就会错位。 */
-.wf-foot--quiet {
-    visibility: hidden;
+/* 详情/复习/预览时页脚真正脱离布局（.wf-foot 是 display:flex，必须显式写 [hidden] 覆盖）；
+   内部指标与分页 DOM 保持不动，返回林分取消 hidden 后 offsetHeight 立即恢复原值。 */
+.wf-foot[hidden] {
+    display: none;
+}
+
+/* 详情/复习态没有页脚，让信息卡/答题卡纵向撑满面板剩余空间，底部不留空白带 */
+.wf-panel.wf-detail .wf-info:not([hidden]) {
+    flex: 1 1 auto;
 }
 
 .wf-pager {

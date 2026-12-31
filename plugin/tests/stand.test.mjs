@@ -15,7 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const pluginDir = join(here, "..");
 const require = createRequire(import.meta.url);
 
-const {buildStand, solvePageSize} = require(join(pluginDir, "src", "stand.js"));
+const {buildStand, solvePageSize, timeOfDayAt, SKY_THEMES, NIGHT_GROUND} = require(join(pluginDir, "src", "stand.js"));
 const {sampleCards, emptyCard, cardToParams, FRUIT_FROM_STAGE, hasFruit} = require(join(pluginDir, "src", "cards.js"));
 const core = require(join(pluginDir, "src", "core.js"));
 
@@ -465,7 +465,7 @@ check("天空带：带内不放树，林子整体下移，提示永远落在天�
 check("天空带：图元只有 sky / sun / cloud / hill 四类，且都带 d 与 fill", () => {
     const m = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72}));
     const kinds = new Set(m.sky.map((p) => p.k));
-    [...kinds].forEach((k) => assert(["sky", "sun", "cloud", "hill"].includes(k), "未知图元类型 " + k));
+    [...kinds].forEach((k) => assert(["sky", "sun", "moon", "star", "cloud", "hill"].includes(k), "未知图元类型 " + k));
     assert(kinds.has("sky") && kinds.has("hill"), "至少要有天空与远山");
     m.sky.forEach((p) => {
         assert(typeof p.d === "string" && p.d.length > 0, p.k + " 缺 path 数据");
@@ -487,10 +487,67 @@ check("天空带：不传 sky 时完全向后兼容（无天空、画布高度�
     assert(noH.sky.length === 0, "不传 height 也不应有天空");
 });
 
-check("天空带：未知主题回退到白天（昼夜以后再加，结构不变）", () => {
+check("天空带：未知主题回退到白天", () => {
     const day = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72, timeOfDay: "day"}));
     const unknown = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72, timeOfDay: "dusk"}));
     assert(JSON.stringify(day.sky) === JSON.stringify(unknown.sky), "未知主题应回退到 day");
+});
+
+check("昼夜判定：19:00 到次日 07:00 为夜间，其余为白天", () => {
+    const at = (h, m) => new Date(2026, 11, 31, h, m || 0);
+    assert(timeOfDayAt(at(18, 59)) === "day", "18:59 应是白天");
+    assert(timeOfDayAt(at(19, 0)) === "night", "19:00 起进入夜间");
+    assert(timeOfDayAt(at(23, 30)) === "night", "23:30 夜间");
+    assert(timeOfDayAt(at(0, 10)) === "night", "午夜夜间");
+    assert(timeOfDayAt(at(6, 59)) === "night", "06:59 仍是夜间");
+    assert(timeOfDayAt(at(7, 0)) === "day", "07:00 回到白天");
+});
+
+check("夜间主题：月亮与星星在天空带内、位置确定，且不画太阳", () => {
+    const m = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72, timeOfDay: "night"}));
+    assert(m.timeOfDay === "night", "模型应记录 night，实际 " + m.timeOfDay);
+    const kinds = m.sky.map((p) => p.k);
+    assert(kinds.includes("moon"), "应有月亮图元");
+    assert(kinds.includes("star"), "应有星星图元");
+    assert(!kinds.includes("sun"), "夜间不应画太阳");
+    const stars = m.sky.filter((p) => p.k === "star");
+    assert(stars.length >= 30, "星星数量应足够，实际 " + stars.length);
+    stars.forEach((st) => {
+        assert(st.o >= 0 && st.o <= 1, "星星透明度应在 0~1");
+    });
+    const again = buildStand(cards, Object.assign({}, base, {height: 600, sky: 72, timeOfDay: "night"}));
+    assert(JSON.stringify(m.sky) === JSON.stringify(again.sky), "夜间天空两次生成必须完全一致");
+});
+
+check("夜间主题：背景与地面换夜色、树冠变暗但坐标/分页与白天一致，且无 NaN 颜色", () => {
+    const common = Object.assign({}, base, {height: 600, sky: 72, autoPage: true});
+    const day = buildStand(cards, Object.assign({}, common, {timeOfDay: "day"}));
+    const night = buildStand(cards, Object.assign({}, common, {timeOfDay: "night"}));
+    assert(night.ground[0].f !== day.ground[0].f, "夜间地面颜色应不同于白天");
+    assert(night.ground[0].f === NIGHT_GROUND.top, "夜间地面应使用夜色土色");
+    assert(night.sky[0].f !== day.sky[0].f, "夜空色带应与白天天空不同");
+    assert(night.h === day.h, "切换昼夜不应改变画布高度");
+    assert(night.paging.per === day.paging.per, "切换昼夜不应改变每页树数");
+    assert(night.trees.length === day.trees.length, "切换昼夜不应改变本页树数");
+
+    const lum = (hex) => {
+        const n = parseInt(hex.slice(1), 16);
+        return 0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+    };
+    let daySum = 0, nightSum = 0, n = 0;
+    day.trees.forEach((t, i) => {
+        const nt = night.trees[i];
+        nt.prims.forEach((p) => {
+            assert(typeof p.f !== "string" || !/NaN/i.test(p.f), "颜色不能出现 NaN：" + p.f);
+        });
+        t.prims.forEach((p, j) => {
+            const q = nt.prims[j];
+            if (p.f && p.f[0] === "#" && q.f && q.f[0] === "#") {
+                daySum += lum(p.f); nightSum += lum(q.f); n++;
+            }
+        });
+    });
+    assert(n > 100 && nightSum / n < daySum / n * 0.85, "夜间树图元整体应明显变暗（" + (daySum/n).toFixed(1) + " → " + (nightSum/n).toFixed(1) + "）");
 });
 
 /* ---------- 汇总 ---------- */
