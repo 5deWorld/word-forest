@@ -1107,6 +1107,7 @@ await check("回归：面板高度就绪后立即重绘林分铺满", async () =
     /* 模拟 dock 布局完成：面板高度变成 900，resize 回调应立刻按真实高度重绘。
        旧行为要等 onLayoutReady 的 await store.load() 才补绘，这里不经过它。 */
     root.clientHeight = 900;
+    root.offsetHeight = 900;
     panel.resize();
     await tick();
     const fullH = +svgOf().attrs.height;
@@ -1128,6 +1129,7 @@ await check("回归：园区尺寸固定，翻页只改内容不改画布高度"
     }
     const root = host.children[0];
     root.clientHeight = 900;
+    root.offsetHeight = 900;
     panel.resize();
     await tick();
 
@@ -1157,6 +1159,7 @@ await check("回归：面板尺寸不变时，详情往返复用同一园区尺�
     }
     const root = host.children[0];
     root.clientHeight = 900;
+    root.offsetHeight = 900;
     panel.resize();
     await tick();
 
@@ -1170,6 +1173,40 @@ await check("回归：面板尺寸不变时，详情往返复用同一园区尺�
     back.click();
     await tick();
     assert(+svgOf().attrs.height === h1, "详情往返后画布高度应不变（" + h1 + " → " + svgOf().attrs.height + "）");
+});
+
+await check("回归：窄面板不再把园子钉在 320 宽，园子高度不随宽度变", async () => {
+    const {host, store, panel} = await mountPanel();
+    for (let i = 0; i < 40; i++) {
+        store.data.cards["id" + i] = emptyCard("w" + i, "d" + i);
+    }
+    const root = host.children[0];
+    root.clientHeight = 900;
+    root.offsetHeight = 900;
+    const stage = byClass(host, "wf-stage")[0];
+    stage.clientWidth = 520;
+    panel.resize();
+    await tick();
+
+    const svgOf = () => byClass(host, "wf-canvas")[0].children[0];
+    const h0 = +svgOf().attrs.height;
+    assert(+svgOf().attrs.width === 520, "园子宽应等于舞台内宽 520，实际 " + svgOf().attrs.width);
+
+    /* 侧边栏收窄到 260：园子宽跟着舞台缩，高度仍由面板高度决定、不跟着变 */
+    stage.clientWidth = 260;
+    panel.resize();
+    await tick();
+    const narrow = svgOf();
+    assert(+narrow.attrs.width === 260, "窄面板园子宽应贴合 260（不再钉在 320），实际 " + narrow.attrs.width);
+    assert(+narrow.attrs.height === h0, "园子高度不应随宽度变化（" + h0 + " → " + narrow.attrs.height + "）");
+
+    /* 再拉宽：宽度跟到 420，高度依旧不变 */
+    stage.clientWidth = 420;
+    panel.resize();
+    await tick();
+    const wide = svgOf();
+    assert(+wide.attrs.width === 420, "变宽后园子宽应跟到 420，实际 " + wide.attrs.width);
+    assert(+wide.attrs.height === h0, "变宽后园子高度仍应不变（" + h0 + " → " + wide.attrs.height + "）");
 });
 
 await check("接入必选：确认种下后自动制卡（不等用户点按钮）", async () => {

@@ -158,6 +158,7 @@ const createPanel = (ctx) => {
     let scanBtn = null;
     let syncBtn = null;
     let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满
+    let roRaf = 0;          // ResizeObserver 的下一帧回调句柄（同一帧只排一次）
     let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘
     /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，
        园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到
@@ -475,15 +476,42 @@ const createPanel = (ctx) => {
      * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。
      */
     const stageHeight = () => {
-        const box = root.clientHeight || 0;
-        if (!box) {
+        /* 用 offsetHeight 扣上下边框（不是 clientHeight）：横向滚动条一旦冒出来，
+           clientHeight 会少 10px，园子高度跟着动，又可能把内容缩回去让滚动条消失 ——
+           这正是「宽度一个值就闪」的振动源之一。offsetHeight 不受滚动条影响。 */
+        if (!root || !root.offsetHeight) {
             return 0;
         }
+        let bd = 0;
+        if (typeof getComputedStyle === "function") {
+            const cs = getComputedStyle(root);
+            bd = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);
+        }
+        const box = root.offsetHeight - bd;
         const chrome = (headEl ? headEl.offsetHeight : 0)
             + statusEl.offsetHeight + footEl.offsetHeight;
         const padding = 22;   /* .wf-panel: padding 10px 12px 12px */
         const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */
         return Math.max(240, Math.round(box - chrome - padding - gaps - 4));
+    };
+
+    /**
+     * 面板内容区的可用宽度（园子宽度）。
+     *
+     * 取舞台的可见内宽（stage.clientWidth，已扣边框与滚动条），园子宽度与它严格一致，
+     * 这样 CSS 的 `svg { width: 100%; height: auto }` 不会再把画布等比缩放 ——
+     * 之前园子宽度写死下限 320：面板比 320 窄时 svg 被 CSS 压到容器宽、高度跟着等比缩，
+     * 660px 的园子只显示出 560px，底下露出一截空白，看起来就是「窄的时候只画了上面一条」。
+     * 现在不再设 320 门槛：多宽的面板就画多宽的园子（至少 160px，再窄也排得下）。
+     * 高度则与宽度解耦（画布高度恒等于面板给的高度），所以滚动条显隐不会再带出
+     * 「宽度变 → 高度变 → 滚动条变」的循环。
+     */
+    const gardenWidth = () => {
+        const w = stage ? stage.clientWidth : 0;
+        if (w > 0) {
+            return Math.max(160, Math.round(w));
+        }
+        return 560;
     };
 
     /**
@@ -493,14 +521,14 @@ const createPanel = (ctx) => {
     const measureGarden = () => {
         if (!gardenSize) {
             gardenSize = {
-                width: Math.max(320, Math.round(stage.clientWidth || 560)),
+                width: gardenWidth(),
                 height: stageHeight(),
             };
         }
         return gardenSize;
     };
 
-    const renderStand = () => {
+    const renderStand = (fitPass) => {
         const {list} = cards();
         const s = store.data.settings || {};
         const size = measureGarden();
@@ -571,6 +599,19 @@ const createPanel = (ctx) => {
         infoEl.hidden = true;
         tip.hidden = true;
         stage.classList.remove("wf-dim");
+
+        /* 页脚宽度一变（拖窄 dock）可能换行，高度跟着变；园子高度必须按换行后的
+           实际 chrome 重算。否则内容会比面板高一截、冒出滚动条把宽度挤窄 → 闪烁。
+           宽度已被 gardenWidth() 钉死、不受滚动条影响，所以重排一次就能收敛。 */
+        const pass = fitPass || 0;
+        if (pass < 2 && root.offsetHeight && gardenSize) {
+            const fitH = stageHeight();
+            if (fitH && fitH !== gardenSize.height) {
+                gardenSize.height = fitH;
+                renderStand(pass + 1);
+                return;
+            }
+        }
     };
 
     const renderPager = (model) => {
@@ -1905,7 +1946,23 @@ const createPanel = (ctx) => {
            两条路都走 ensureStandFits 的去重，不会重复渲染。 */
         ensureStandFits();
         if (typeof ResizeObserver !== "undefined") {
-            ro = new ResizeObserver(() => ensureStandFits());
+            /* 回调里不能同步重排：改 DOM 会让 ResizeObserver 在同一帧再次收到通知，
+               浏览器报 "ResizeObserver loop completed with undelivered notifications"，
+               在临界宽度下还可能来回抖。甩到下一帧再量、再画。 */
+            ro = new ResizeObserver(() => {
+                if (roRaf) {
+                    return;
+                }
+                roRaf = (typeof requestAnimationFrame === "function")
+                    ? requestAnimationFrame(() => {
+                        roRaf = 0;
+                        ensureStandFits();
+                    })
+                    : setTimeout(() => {
+                        roRaf = 0;
+                        ensureStandFits();
+                    }, 16);
+            });
             ro.observe(root);
         }
         return root;
@@ -1921,8 +1978,8 @@ const createPanel = (ctx) => {
         if (!root || mode !== "stand") {
             return;
         }
-        const h = Math.round(root.clientHeight || 0);
-        const w = Math.max(320, Math.round(stage.clientWidth || 560));
+        const h = Math.round(root.offsetHeight || 0);
+        const w = gardenWidth();
         const changed = h !== lastFittedH || !gardenSize || w !== gardenSize.width;
         if (!h || !changed) {
             return;
@@ -1946,6 +2003,13 @@ const createPanel = (ctx) => {
 
     const destroy = () => {
         clearTimeout(resizeTimer);
+        if (roRaf) {
+            clearTimeout(roRaf);
+            if (typeof cancelAnimationFrame === "function") {
+                cancelAnimationFrame(roRaf);
+            }
+            roRaf = 0;
+        }
         if (ro) {
             ro.disconnect();
             ro = null;

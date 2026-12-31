@@ -1683,148 +1683,203 @@
             for(let r=0;r<R;r++)need=Math.max(need,zEff.reduce((a,zz)=>a+zz[r],0));
             return{rows,zEff,need,scale:Math.min(maxScale,(W-2*pad)*fill/Math.max(1,need))};
           };
-          let R=items.length>=12?3:items.length>=4?2:1,best=assign(R);
           const avgCw=items.reduce((a,it)=>a+it.cw*it.vigor,0)/Math.max(1,items.length);
           const avgCh=items.reduce((a,it)=>a+it.ch*it.vigor,0)/Math.max(1,items.length);
-          /* 行数上限：没给目标高度时照旧最多 4 行（原型的构图不动）。
-             给了 targetH 就按「面板高度 / 每行占高」放开 —— 每行占高按最大缩放估（幼苗缩放已封顶 1.7，
-             树大小保持现状），宁可估得偏小，余的高度最后摊进行距。至少给每行留 2 棵，免得排成单列。 */
-          const rowPx=Math.max(14,avgCh*maxScale*0.7);
-          const maxR=targetH>0
-              ? Math.max(1,Math.min(Math.floor(items.length/2),Math.round(targetH/rowPx)))
-              : Math.min(4,Math.max(1,Math.floor(items.length/4)));
-          if(targetH>0&&maxR>1){R=maxR;best=assign(R);}
-          /* 行数从少到多试：先保证「每棵树冠 ≥ targetPx」，实在达不到再靠行数换缩放 */
-          while(R<maxR&&avgCw*best.scale<targetPx){R++;best=assign(R);}
-          while(best.scale<minScale&&R<maxR){R++;best=assign(R);}
-          const rows=best.rows;
-          /* 3) 分区宽度按「该区最挤一行的有效宽度」分配 —— 不是按词数，
-                否则冠宽大的区会被挤扁、冠宽小的区会空着 */
-          const zDemand=best.zEff.map(zz=>Math.max(...zz,46));
-          const zSum=zDemand.reduce((a,b)=>a+b,0);
-          const zX=[];let acc=0;zDemand.forEach(d=>{const w=W*d/zSum;zX.push([acc,acc+w]);acc+=w;});
-          /* 4~6) 给定缩放求一次解：行内排布 + 品字形错位 → 松弛推开重叠 → 夹在分区与画布内。
-                夹紧会把树推进邻居怀里，所以解完要实测；不达标就降缩放重排（闭环保证） */
-          const solve=scale=>{
-            const slots=[];
-            rows.forEach((arr,r)=>{
-              zones.forEach((z,zi)=>{
-                const list=arr.filter(it=>it.zone===z.key);
-                if(!list.length)return;
-                const x0=zX[zi][0],x1=zX[zi][1],slotW=(x1-x0)/list.length;
-                list.forEach((it,j)=>slots.push({it,r,x:x0+(j+0.5)*slotW+(r%2?slotW*0.3:0),x0,x1}));
+        
+          /* 给定行数做一次「自然布局」：宽度定缩放（放不下就闭环降缩放），再按遮挡迭代定行距。
+             所谓自然布局 = 行距没有被目标高度拉长或压扁，高度 H 只是排完之后算出来的。
+             目标高度只参与两件事：① 选行数；② 最后把行距整体拉伸/收拢到目标高度。
+             树的大小只由宽度与行数决定，与目标高度无关。 */
+          const layoutWith=(Rr)=>{
+            const R=Rr;
+            const best=assign(R);
+            const rows=best.rows;
+            /* 3) 分区宽度按「该区最挤一行的有效宽度」分配 —— 不是按词数，
+                  否则冠宽大的区会被挤扁、冠宽小的区会空着 */
+            const zDemand=best.zEff.map(zz=>Math.max(...zz,46));
+            const zSum=zDemand.reduce((a,b)=>a+b,0);
+            const zX=[];let acc=0;zDemand.forEach(d=>{const w=W*d/zSum;zX.push([acc,acc+w]);acc+=w;});
+            /* 4~6) 给定缩放求一次解：行内排布 + 品字形错位 → 松弛推开重叠 → 夹在分区与画布内。
+                    夹紧会把树推进邻居怀里，所以解完要实测；不达标就降缩放重排（闭环保证） */
+            const solve=scale=>{
+              const slots=[],byRow=[];
+              for(let r=0;r<R;r++)byRow.push([]);
+              rows.forEach((arr,r)=>{
+                zones.forEach((z,zi)=>{
+                  const list=arr.filter(it=>it.zone===z.key);
+                  if(!list.length)return;
+                  const x0=zX[zi][0],x1=zX[zi][1],slotW=(x1-x0)/list.length;
+                  list.forEach((it,j)=>{const sl={it,r,x:x0+(j+0.5)*slotW+(r%2?slotW*0.3:0),x0,x1};slots.push(sl);byRow[r].push(sl);});
+                });
               });
-            });
-            const wOf=s=>s.it.cw*s.it.vigor*rowF(R,s.r)*scale;
-            /* 树冠在屏幕上的左右范围：必须用真实包围盒，而不是「冠宽的一半」——
-               斜干 / 扭干 / 丛生的树冠是偏的（实测纪念树的 bounds 是 −19.6 … +59.4），
-               按对称半宽夹紧会让整棵树探出画布。 */
-            const ext=s=>{const f=rowF(R,s.r)*scale*s.it.vigor;return{l:s.it.bminX*f,r:s.it.bmaxX*f,w:s.it.cw*f};};
-            /* 出画布保护：树冠允许溢出自身宽度的 10%（被格子框死就退回图标列表了），主干必须在画布内。
-               用 0.09 而不是 0.10：留一点余量，端点取整才不会刚好踩在判定线上 */
-            const clampX=s=>{
-              const e=ext(s),allow=0.09*e.w;
-              const lo=Math.max(s.x0+pad*0.5,pad,-allow-e.l);
-              const hi=Math.min(s.x1-pad*0.5,W-pad,W+allow-e.r);
-              s.x=lo<=hi?clamp(s.x,lo,hi):(lo+hi)/2;
-            };
-            slots.forEach(clampX);
-            for(let k=0;k<40;k++){
-              let moved=false;
+              const wOf=s=>s.it.cw*s.it.vigor*rowF(R,s.r)*scale;
+              /* 树冠在屏幕上的左右范围：必须用真实包围盒，而不是「冠宽的一半」——
+                 斜干 / 扭干 / 丛生的树冠是偏的（实测纪念树的 bounds 是 −19.6 … +59.4），
+                 按对称半宽夹紧会让整棵树探出画布。 */
+              const ext=s=>{const f=rowF(R,s.r)*scale*s.it.vigor;return{l:s.it.bminX*f,r:s.it.bmaxX*f,w:s.it.cw*f};};
+              /* 出画布保护：树冠允许溢出自身宽度的 10%（被格子框死就退回图标列表了），主干必须在画布内。
+                 用 0.09 而不是 0.10：留一点余量，端点取整才不会刚好踩在判定线上 */
+              const clampX=s=>{
+                const e=ext(s),allow=0.09*e.w;
+                const lo=Math.max(s.x0+pad*0.5,pad,-allow-e.l);
+                const hi=Math.min(s.x1-pad*0.5,W-pad,W+allow-e.r);
+                s.x=lo<=hi?clamp(s.x,lo,hi):(lo+hi)/2;
+              };
+              slots.forEach(clampX);
+              /* 行内顺序只需第一次排好：推挤只把相邻两棵一左一右推开、夹紧是单调映射，不会打乱相对次序。
+                 以前每轮都 filter+sort 全部槽位，一页上百棵时这里占了求解的大头。 */
+              byRow.forEach(a=>a.sort((a,b)=>a.x-b.x));
+              for(let k=0;k<40;k++){
+                let moved=false;
+                for(let r=0;r<R;r++){
+                  const arr=byRow[r];
+                  for(let i=1;i<arr.length;i++){
+                    /* 用真实包围盒算间隙：偏冠的树（斜干 / 丛生）按对称半宽算是「没重叠」，
+                       实际上已经压到邻居身上 46% 了 —— 与 forestMetrics 必须是同一把尺子 */
+                    const a=arr[i-1],b=arr[i],ea=ext(a),eb=ext(b);
+                    const cur=(b.x+eb.l)-(a.x+ea.r);                 // 实际间隙（负 = 重叠）
+                    const want=-(maxOv-0.03)*Math.min(ea.w,eb.w);    // 允许的最小间隙（留 3% 余量：x 与 scale 都会取整）
+                    if(cur<want-0.01){const push=(want-cur)/2;a.x-=push;b.x+=push;moved=true;}
+                  }
+                }
+                slots.forEach(clampX);
+                if(!moved)break;
+              }
+              let worst=0;
               for(let r=0;r<R;r++){
-                const arr=slots.filter(s=>s.r===r).sort((a,b)=>a.x-b.x);
+                const arr=byRow[r];
                 for(let i=1;i<arr.length;i++){
-                  /* 用真实包围盒算间隙：偏冠的树（斜干 / 丛生）按对称半宽算是「没重叠」，
-                     实际上已经压到邻居身上 46% 了 —— 与 forestMetrics 必须是同一把尺子 */
                   const a=arr[i-1],b=arr[i],ea=ext(a),eb=ext(b);
-                  const cur=(b.x+eb.l)-(a.x+ea.r);                 // 实际间隙（负 = 重叠）
-                  const want=-(maxOv-0.03)*Math.min(ea.w,eb.w);    // 允许的最小间隙（留 3% 余量：x 与 scale 都会取整）
-                  if(cur<want-0.01){const push=(want-cur)/2;a.x-=push;b.x+=push;moved=true;}
+                  const ov=(a.x+ea.r)-(b.x+eb.l);
+                  if(ov>0)worst=Math.max(worst,ov/Math.min(ea.w,eb.w));
                 }
               }
-              slots.forEach(clampX);
-              if(!moved)break;
-            }
-            let worst=0;
-            for(let r=0;r<R;r++){
-              const arr=slots.filter(s=>s.r===r).sort((a,b)=>a.x-b.x);
-              for(let i=1;i<arr.length;i++){
-                const a=arr[i-1],b=arr[i],ea=ext(a),eb=ext(b);
-                const ov=(a.x+ea.r)-(b.x+eb.l);
-                if(ov>0)worst=Math.max(worst,ov/Math.min(ea.w,eb.w));
+              /* 出界程度：冠宽的百分之多少探出画布（>0.10 算问题） */
+              let outWorst=0;
+              slots.forEach(s=>{const e=ext(s);outWorst=Math.max(outWorst,(-(s.x+e.l))/e.w,(s.x+e.r-W)/e.w);});
+              return{slots,wOf,worst,outWorst};
+            };
+            let scale=best.scale,P=solve(scale);
+            /* 闭环：实测最坏重叠超标、或有树冠探出画布，就降缩放重排。迭代次数要够 —— 14 次 ×0.94 只能降到 0.42 倍，
+               窄画布 + 宽树冠时会降不到目标，重叠停在 0.46–0.51（实测）。
+               阈值用 maxOv−0.005 而不是 maxOv+0.015：x 与 scale 落地时会取整（r2），
+               松弛时留的 3% 余量就是给这一步的，验收线 42% 必须实测站得住 */
+            for(let k=0;k<40&&(P.worst>maxOv-0.005||P.outWorst>0.095);k++){scale*=0.95;P=solve(scale);}
+            const slots=P.slots;
+            /* 7) 行距：保证后排树冠至少露出 40%，否则后排等于消失。
+                  先按经验值给，再实测最坏的一对，不达标就加大行距 */
+            const rowH=rows.map((arr,r)=>arr.reduce((a,it)=>Math.max(a,it.ch*it.vigor*rowF(R,r)*scale),0));
+            const jrng=mulberry32(hashStr('forest-jitter'+items.length));
+            slots.forEach(s=>{s.jy=(jrng()-0.5)*5;});      // 行内轻微前后错落，避免三行像尺子量出来的
+            const gaps=[];for(let r=1;r<R;r++)gaps.push(Math.max(rowH[r]-0.55*rowH[r-1],0.42*rowH[r])+5);
+            const ysOf=r=>{let v=0;for(let i=1;i<=r;i++)v+=gaps[i-1];return v;};
+            const visOf=()=>{
+              let minVis=1;
+              for(let i=0;i<slots.length;i++)for(let j=i+1;j<slots.length;j++){
+                const a=slots[i],b=slots[j];
+                if(a.r===b.r)continue;
+                const wa=a.it.cw*a.it.vigor*rowF(R,a.r)*scale,wb=b.it.cw*b.it.vigor*rowF(R,b.r)*scale;
+                if(Math.abs(a.x-b.x)>=(wa+wb)/2)continue;       // 水平不重叠，不存在遮挡
+                const back=a.r<b.r?a:b,front=back===a?b:a;
+                const ya=ysOf(back.r)+back.jy,yf=ysOf(front.r)+front.jy;
+                /* 与 forestMetrics 完全同一把尺子：用真实包围盒的顶与底（含垂挂的果实），
+                   否则求解器以为露出 44%、实测只有 34% —— 两把尺子不一致会让「达标」变成一句空话 */
+                const fb=rowF(R,back.r)*scale*back.it.vigor,ff=rowF(R,front.r)*scale*front.it.vigor;
+                const bTop=ya+back.it.bminY*fb,bBot=ya+back.it.bmaxY*fb,fTop=yf+front.it.bminY*ff;
+                const vis=clamp((fTop-bTop)/(bBot-bTop||1),0,1);
+                if(vis<minVis)minVis=vis;
               }
-            }
-            /* 出界程度：冠宽的百分之多少探出画布（>0.10 算问题） */
-            let outWorst=0;
-            slots.forEach(s=>{const e=ext(s);outWorst=Math.max(outWorst,(-(s.x+e.l))/e.w,(s.x+e.r-W)/e.w);});
-            return{slots,wOf,worst,outWorst};
-          };
-          let scale=best.scale,P=solve(scale);
-          /* 闭环：实测最坏重叠超标、或有树冠探出画布，就降缩放重排。迭代次数要够 —— 14 次 ×0.94 只能降到 0.42 倍，
-             窄画布 + 宽树冠时会降不到目标，重叠停在 0.46–0.51（实测）。
-             阈值用 maxOv−0.005 而不是 maxOv+0.015：x 与 scale 落地时会取整（r2），
-             松弛时留的 3% 余量就是给这一步的，验收线 42% 必须实测站得住 */
-          for(let k=0;k<40&&(P.worst>maxOv-0.005||P.outWorst>0.095);k++){scale*=0.95;P=solve(scale);}
-          const slots=P.slots,wOf=P.wOf;
-          /* 7) 行距：保证后排树冠至少露出 40%，否则后排等于消失。
-                先按经验值给，再实测最坏的一对，不达标就加大行距（画布高度是算出来的，不受限） */
-          const rowH=rows.map((arr,r)=>arr.reduce((a,it)=>Math.max(a,it.ch*it.vigor*rowF(R,r)*scale),0));
-          const jrng=mulberry32(hashStr('forest-jitter'+items.length));
-          slots.forEach(s=>{s.jy=(jrng()-0.5)*5;});      // 行内轻微前后错落，避免三行像尺子量出来的
-          const gaps=[];for(let r=1;r<R;r++)gaps.push(Math.max(rowH[r]-0.55*rowH[r-1],0.42*rowH[r])+5);
-          const ysOf=r=>{let v=0;for(let i=1;i<=r;i++)v+=gaps[i-1];return v;};
-          const visOf=()=>{
-            let minVis=1;
-            for(let i=0;i<slots.length;i++)for(let j=i+1;j<slots.length;j++){
-              const a=slots[i],b=slots[j];
-              if(a.r===b.r)continue;
-              const wa=wOf(a),wb=wOf(b);
-              if(Math.abs(a.x-b.x)>=(wa+wb)/2)continue;       // 水平不重叠，不存在遮挡
-              const back=a.r<b.r?a:b,front=back===a?b:a;
-              const ya=ysOf(back.r)+back.jy,yf=ysOf(front.r)+front.jy;
-              /* 与 forestMetrics 完全同一把尺子：用真实包围盒的顶与底（含垂挂的果实），
-                 否则求解器以为露出 44%、实测只有 34% —— 两把尺子不一致会让「达标」变成一句空话 */
-              const fb=rowF(R,back.r)*scale*back.it.vigor,ff=rowF(R,front.r)*scale*front.it.vigor;
-              const bTop=ya+back.it.bminY*fb,bBot=ya+back.it.bmaxY*fb,fTop=yf+front.it.bminY*ff;
-              const vis=clamp((fTop-bTop)/(bBot-bTop||1),0,1);
-              if(vis<minVis)minVis=vis;
-            }
-            return minVis;
-          };
-          let ys=[];
-          for(let k=0;k<24;k++){
-            ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
-            if(visOf()>=0.41)break;
-            /* 给定目标高度时，别为了让遮挡更好而无限拉行距 —— 一超目标就停手，
-               余量交给下面的补齐逻辑均摊；否则 24 轮 ×1.07 会把画布顶到目标高度之外。 */
-            if(targetH>0&&ys[R-1]+rowH[0]+30>=targetH)break;
-            for(let i=0;i<gaps.length;i++)gaps[i]*=1.07;
-          }
-          const yOff=rowH[0]+4;                // 远景行：树冠必须完整落在画布内（曾因 yOff 过小被顶边裁掉）
-          const gy=Math.round(yOff-0.45*rowH[0]);   // 地平线：远景树冠探出地平线之上
-          let H=Math.round(yOff+ys[R-1]+26);
-          /* 园区尺寸固定：给定高度时画布严格等于它，不随内容 / 遮挡迭代浮动。
-             一台电脑上插件面板高度是定数，园区没有理由每次重新算尺寸 —— 只让树苗的排布
-             随成长变化。做法是按当前行距总跨度与目标跨度的比例整体缩放 gaps：只改行的上下
-             间隔，不改树本身大小；比原来「缺口均摊」多了收缩方向，遮挡迭代顶出来的高度
-             也能拉回目标内。R=1 时没有行距可摊，保持自然高度。 */
-          if(targetH>0&&R>1){
-            const span=ys[R-1],budget=targetH-yOff-26;
-            if(span>0&&budget>0){
-              const f=budget/span;
-              for(let i=0;i<gaps.length;i++)gaps[i]*=f;
+              return minVis;
+            };
+            let ys=[];
+            for(let k=0;k<24;k++){
               ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
+              if(visOf()>=0.41)break;
+              /* 给定目标高度时，别为了让遮挡更好而无限拉行距 —— 一超目标就停手，
+                 行数选择会拿实测高度去否决这个行数，而不是硬压行距。 */
+              if(targetH>0&&ys[R-1]+rowH[0]+30>=targetH)break;
+              for(let i=0;i<gaps.length;i++)gaps[i]*=1.07;
+            }
+            const yOff=rowH[0]+4;                // 远景行：树冠必须完整落在画布内（曾因 yOff 过小被顶边裁掉）
+            return{R,rows,slots,scale,rowH,gaps,ysOf,visOf,ys,yOff,zX,gy:Math.round(yOff-0.45*rowH[0])};
+          };
+        
+          let L;
+          if(targetH>0){
+            /* 目标高度：行数从「按高度估出的上限」一行行往下试，取第一个「自然行距真正装得进
+               目标高度」的行数 —— 行数越多每行树越少、树冠越大、行距越自然；装不下才减行。
+               减到可行后再由下面把行距整体摊到目标高度（只拉间距、不改树大小）。
+               为什么不能按估算定死行数再把行距硬压进目标高度：树高参差时估算的行数偏多，
+               自然行距超目标，一压后排就被前排遮没 → minVis 不达标 → 自动分页二分一路退到
+               每页两三棵；每页只剩两三棵时行数掉到 1，而单行没有行距可摊，画布退回自然高度
+               （只剩顶上一条），面板宽度一变触发重排，就会看到园子高度随宽度跳、整视图闪烁。 */
+            const rowPx=Math.max(14,avgCh*maxScale*0.7);
+            const startR=Math.max(1,Math.min(Math.floor(items.length/2),Math.round(targetH/rowPx)));
+            /* 粗筛（只做 assign，不跑遮挡迭代与缩放闭环）：按初始行距都明显装不下的行数直接跳过，
+               省掉一整次布局；估算偏乐观时由 layoutWith 的实测高度否决 */
+            const est=Rr=>{
+              const b=assign(Rr);
+              const rh=b.rows.map((arr,r)=>arr.reduce((a,it)=>Math.max(a,it.ch*it.vigor*rowF(Rr,r)*b.scale),0));
+              let span=0;
+              for(let r=1;r<Rr;r++)span+=Math.max(rh[r]-0.55*rh[r-1],0.42*rh[r])+5;
+              return{span,budget:targetH-(rh[0]+4)-26};
+            };
+            let pick=null;
+            for(let Rr=startR;Rr>=1;Rr--){
+              if(Rr>1){
+                const e=est(Rr);
+                /* 粗筛留 30% 余量：初始行距还没经遮挡迭代放大，估出来的跨度偏小 */
+                if(!(e.budget>0&&e.span<=e.budget*1.05))continue;
+              }
+              const cur=layoutWith(Rr);
+              if(Rr===1){pick=cur;break;}
+              const budget=targetH-(cur.yOff+26);
+              const span=cur.ys[Rr-1];
+              /* 实测自然高度装得下才采用；装不下说明行数太多会被遮没，继续减行 */
+              if(budget>0&&span<=budget+0.5){pick=cur;break;}
+            }
+            if(!pick)pick=layoutWith(1);
+            L=pick;
+          }else{
+            /* 非目标高度：保持原型构图 —— 最多 4 行，按可辨冠宽往上加行 */
+            let R=items.length>=12?3:items.length>=4?2:1,best=assign(R);
+            const maxR=Math.min(4,Math.max(1,Math.floor(items.length/4)));
+            while(R<maxR&&avgCw*best.scale<targetPx){R++;best=assign(R);}
+            while(best.scale<minScale&&R<maxR){R++;best=assign(R);}
+            L=layoutWith(R);
+          }
+        
+          const R=L.R,rows=L.rows,slots=L.slots,scale=L.scale,rowH=L.rowH,gaps=L.gaps,ysOf=L.ysOf,visOf=L.visOf;
+          let ys=L.ys, yOff=L.yOff;
+          let H=Math.round(L.yOff+(R>1?ys[R-1]:0)+26);
+          /* 园区尺寸固定：给定高度时画布严格等于它，不随内容 / 遮挡迭代 / 行数浮动。
+             做法是按当前行距总跨度与目标跨度的比例整体缩放 gaps：只改行的上下间隔，
+             不改树本身大小。行距不够（span < budget）就拉开铺满，超了（不该发生，选行数时已否决）
+             才收拢。R=1 没有行距可摊，就把这一行连同地面一起下移到画布底部，仍然撑满。 */
+          if(targetH>0){
+            const budget=targetH-yOff-26;
+            if(R>1){
+              const span=ys[R-1];
+              if(span>0&&budget>0){
+                const f=budget/span;
+                for(let i=0;i<gaps.length;i++)gaps[i]*=f;
+                ys=[];for(let r=0;r<R;r++)ys.push(ysOf(r));
+              }
+            }else if(budget>0){
+              yOff+=budget;
             }
             H=Math.round(targetH);
           }
+          const gy=Math.round(yOff-0.45*rowH[0]);   // 地平线：远景树冠探出地平线之上
           slots.forEach(s=>{
             const it=s.it,f=rowF(R,s.r);
             it.x=r2(s.x);it.y=r2(yOff+ys[s.r]+s.jy);it.scale=r2(scale*f*it.vigor);
             it.row=s.r;it.rowF=f;
             it.opacity=opt.aerial?r2(lerp(0.52,1,R>1?s.r/(R-1):1)):1;
           });
-          return{R,scale:r2(scale),zones,zX,gy,H,rowH:rowH.map(v=>Math.round(v)),warn:scale<minScale,minVis:r2(visOf())};
+          return{R,scale:r2(scale),zones,zX:L.zX,gy,H,rowH:rowH.map(v=>Math.round(v)),warn:scale<minScale,minVis:r2(visOf())};
         }
+        
         /* 布局校验：把「显示效果」变成可断言的指标 */
         function forestMetrics(model){
           const bs=model.trees.map(t=>{const b=t.bounds;return{t,x0:t.x+b.minX*t.scale,x1:t.x+b.maxX*t.scale,y0:t.y+b.minY*t.scale,y1:t.y+b.maxY*t.scale};});
@@ -3431,6 +3486,7 @@
             let scanBtn = null;        
             let syncBtn = null;        
             let ro = null;          // 监听面板尺寸：布局一就绪就按真实高度铺满        
+            let roRaf = 0;          // ResizeObserver 的下一帧回调句柄（同一帧只排一次）        
             let lastFittedH = 0;    // 最近一次按真实高度铺满时的面板高度，避免重复重绘        
             /* 园区尺寸：第一次测量后钉死，后续复用。一台电脑上思源面板尺寸是定数，        
                园区没有理由每次重绘都重新测、重新求解。只有 ResizeObserver 检测到        
@@ -3748,15 +3804,42 @@
              * 初次挂载（布局还没算出来）或测试桩里 clientHeight 为 0，退回 0 让求解器用自然高度。        
              */        
             const stageHeight = () => {        
-                const box = root.clientHeight || 0;        
-                if (!box) {        
+                /* 用 offsetHeight 扣上下边框（不是 clientHeight）：横向滚动条一旦冒出来，        
+                   clientHeight 会少 10px，园子高度跟着动，又可能把内容缩回去让滚动条消失 ——        
+                   这正是「宽度一个值就闪」的振动源之一。offsetHeight 不受滚动条影响。 */        
+                if (!root || !root.offsetHeight) {        
                     return 0;        
                 }        
+                let bd = 0;        
+                if (typeof getComputedStyle === "function") {        
+                    const cs = getComputedStyle(root);        
+                    bd = (parseFloat(cs.borderTopWidth) || 0) + (parseFloat(cs.borderBottomWidth) || 0);        
+                }        
+                const box = root.offsetHeight - bd;        
                 const chrome = (headEl ? headEl.offsetHeight : 0)        
                     + statusEl.offsetHeight + footEl.offsetHeight;        
                 const padding = 22;   /* .wf-panel: padding 10px 12px 12px */        
                 const gaps = 24;      /* flex gap 8px × 头/状态/舞台/底栏之间 3 处 */        
                 return Math.max(240, Math.round(box - chrome - padding - gaps - 4));        
+            };        
+                
+            /**        
+             * 面板内容区的可用宽度（园子宽度）。        
+             *        
+             * 取舞台的可见内宽（stage.clientWidth，已扣边框与滚动条），园子宽度与它严格一致，        
+             * 这样 CSS 的 `svg { width: 100%; height: auto }` 不会再把画布等比缩放 ——        
+             * 之前园子宽度写死下限 320：面板比 320 窄时 svg 被 CSS 压到容器宽、高度跟着等比缩，        
+             * 660px 的园子只显示出 560px，底下露出一截空白，看起来就是「窄的时候只画了上面一条」。        
+             * 现在不再设 320 门槛：多宽的面板就画多宽的园子（至少 160px，再窄也排得下）。        
+             * 高度则与宽度解耦（画布高度恒等于面板给的高度），所以滚动条显隐不会再带出        
+             * 「宽度变 → 高度变 → 滚动条变」的循环。        
+             */        
+            const gardenWidth = () => {        
+                const w = stage ? stage.clientWidth : 0;        
+                if (w > 0) {        
+                    return Math.max(160, Math.round(w));        
+                }        
+                return 560;        
             };        
                 
             /**        
@@ -3766,14 +3849,14 @@
             const measureGarden = () => {        
                 if (!gardenSize) {        
                     gardenSize = {        
-                        width: Math.max(320, Math.round(stage.clientWidth || 560)),        
+                        width: gardenWidth(),        
                         height: stageHeight(),        
                     };        
                 }        
                 return gardenSize;        
             };        
                 
-            const renderStand = () => {        
+            const renderStand = (fitPass) => {        
                 const {list} = cards();        
                 const s = store.data.settings || {};        
                 const size = measureGarden();        
@@ -3844,6 +3927,19 @@
                 infoEl.hidden = true;        
                 tip.hidden = true;        
                 stage.classList.remove("wf-dim");        
+                
+                /* 页脚宽度一变（拖窄 dock）可能换行，高度跟着变；园子高度必须按换行后的        
+                   实际 chrome 重算。否则内容会比面板高一截、冒出滚动条把宽度挤窄 → 闪烁。        
+                   宽度已被 gardenWidth() 钉死、不受滚动条影响，所以重排一次就能收敛。 */        
+                const pass = fitPass || 0;        
+                if (pass < 2 && root.offsetHeight && gardenSize) {        
+                    const fitH = stageHeight();        
+                    if (fitH && fitH !== gardenSize.height) {        
+                        gardenSize.height = fitH;        
+                        renderStand(pass + 1);        
+                        return;        
+                    }        
+                }        
             };        
                 
             const renderPager = (model) => {        
@@ -5178,7 +5274,23 @@
                    两条路都走 ensureStandFits 的去重，不会重复渲染。 */        
                 ensureStandFits();        
                 if (typeof ResizeObserver !== "undefined") {        
-                    ro = new ResizeObserver(() => ensureStandFits());        
+                    /* 回调里不能同步重排：改 DOM 会让 ResizeObserver 在同一帧再次收到通知，        
+                       浏览器报 "ResizeObserver loop completed with undelivered notifications"，        
+                       在临界宽度下还可能来回抖。甩到下一帧再量、再画。 */        
+                    ro = new ResizeObserver(() => {        
+                        if (roRaf) {        
+                            return;        
+                        }        
+                        roRaf = (typeof requestAnimationFrame === "function")        
+                            ? requestAnimationFrame(() => {        
+                                roRaf = 0;        
+                                ensureStandFits();        
+                            })        
+                            : setTimeout(() => {        
+                                roRaf = 0;        
+                                ensureStandFits();        
+                            }, 16);        
+                    });        
                     ro.observe(root);        
                 }        
                 return root;        
@@ -5194,8 +5306,8 @@
                 if (!root || mode !== "stand") {        
                     return;        
                 }        
-                const h = Math.round(root.clientHeight || 0);        
-                const w = Math.max(320, Math.round(stage.clientWidth || 560));        
+                const h = Math.round(root.offsetHeight || 0);        
+                const w = gardenWidth();        
                 const changed = h !== lastFittedH || !gardenSize || w !== gardenSize.width;        
                 if (!h || !changed) {        
                     return;        
@@ -5219,6 +5331,13 @@
                 
             const destroy = () => {        
                 clearTimeout(resizeTimer);        
+                if (roRaf) {        
+                    clearTimeout(roRaf);        
+                    if (typeof cancelAnimationFrame === "function") {        
+                        cancelAnimationFrame(roRaf);        
+                    }        
+                    roRaf = 0;        
+                }        
                 if (ro) {        
                     ro.disconnect();        
                     ro = null;        
@@ -7202,7 +7321,6 @@
                 let worstCrown = 1e9;        
                 let worstVis = 1;        
                 let worstOv = 0;        
-                let ok = true;        
                 let relaxed = false;        
                 for (let pg = 1; pg <= pages; pg++) {        
                     const items = itemsOf(cards.slice((pg - 1) * per, pg * per));        
@@ -7220,31 +7338,38 @@
                     }        
                     worstCrown = Math.min(worstCrown, crown);        
                     worstVis = Math.min(worstVis, L.minVis);        
-                    if (L.warn || crown < limPage) {        
-                        ok = false;        
+                    /* 一票否决：这一页已经不达标，二分只需要「per 不可行」这个结论，        
+                       剩下的页没必要再算 —— 大 per 时每页上百棵，省下的是主要开销。 */        
+                    if (L.warn || crown < limPage || L.minVis < limVis) {        
+                        return {per, pages, worstCrown, worstVis, worstOv, relaxed, ok: false};        
                     }        
-                    /* 同排重叠要实测，不能只看求解器的目标值。同排判定用 row，不用包围盒底边 */        
-                    const bs = items.map((it) => ({        
-                        x0: it.x - it.cw * it.vigor * it.scale / 2,        
-                        x1: it.x + it.cw * it.vigor * it.scale / 2,        
-                        y1: it.y, row: it.row,        
-                    }));        
-                    for (let i = 0; i < bs.length; i++) {        
-                        for (let j = i + 1; j < bs.length; j++) {        
-                            if (bs[i].row !== bs[j].row) {        
-                                continue;        
-                            }        
-                            const w = Math.min(bs[i].x1, bs[j].x1) - Math.max(bs[i].x0, bs[j].x0);        
-                            if (w > 0) {        
-                                worstOv = Math.max(worstOv, w / Math.min(bs[i].x1 - bs[i].x0, bs[j].x1 - bs[j].x0));        
+                    /* 同排重叠要实测，不能只看求解器的目标值。按 row 分组再两两比对：        
+                       一页上百棵时全量两两是 O(per²)，分组后只剩同行之间的那一点。 */        
+                    const byRow = {};        
+                    items.forEach((it) => {        
+                        (byRow[it.row] = byRow[it.row] || []).push(it);        
+                    });        
+                    Object.keys(byRow).forEach((r) => {        
+                        const arr = byRow[r];        
+                        const bs = arr.map((it) => ({        
+                            x0: it.x - it.cw * it.vigor * it.scale / 2,        
+                            x1: it.x + it.cw * it.vigor * it.scale / 2,        
+                            y1: it.y,        
+                        }));        
+                        for (let i = 0; i < bs.length; i++) {        
+                            for (let j = i + 1; j < bs.length; j++) {        
+                                const w = Math.min(bs[i].x1, bs[j].x1) - Math.max(bs[i].x0, bs[j].x0);        
+                                if (w > 0) {        
+                                    worstOv = Math.max(worstOv, w / Math.min(bs[i].x1 - bs[i].x0, bs[j].x1 - bs[j].x0));        
+                                }        
                             }        
                         }        
+                    });        
+                    if (worstOv > limOv) {        
+                        return {per, pages, worstCrown, worstVis, worstOv, relaxed, ok: false};        
                     }        
                 }        
-                return {        
-                    per, pages, worstCrown, worstVis, worstOv, relaxed,        
-                    ok: ok && worstVis >= limVis && worstOv <= limOv,        
-                };        
+                return {per, pages, worstCrown, worstVis, worstOv, relaxed, ok: true};        
             };        
                 
             /* per 越大冠宽越小，单调，可以二分。        

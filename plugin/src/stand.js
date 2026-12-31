@@ -231,7 +231,6 @@ const solvePageSize = (cards, W, opt) => {
         let worstCrown = 1e9;
         let worstVis = 1;
         let worstOv = 0;
-        let ok = true;
         let relaxed = false;
         for (let pg = 1; pg <= pages; pg++) {
             const items = itemsOf(cards.slice((pg - 1) * per, pg * per));
@@ -249,31 +248,38 @@ const solvePageSize = (cards, W, opt) => {
             }
             worstCrown = Math.min(worstCrown, crown);
             worstVis = Math.min(worstVis, L.minVis);
-            if (L.warn || crown < limPage) {
-                ok = false;
+            /* 一票否决：这一页已经不达标，二分只需要「per 不可行」这个结论，
+               剩下的页没必要再算 —— 大 per 时每页上百棵，省下的是主要开销。 */
+            if (L.warn || crown < limPage || L.minVis < limVis) {
+                return {per, pages, worstCrown, worstVis, worstOv, relaxed, ok: false};
             }
-            /* 同排重叠要实测，不能只看求解器的目标值。同排判定用 row，不用包围盒底边 */
-            const bs = items.map((it) => ({
-                x0: it.x - it.cw * it.vigor * it.scale / 2,
-                x1: it.x + it.cw * it.vigor * it.scale / 2,
-                y1: it.y, row: it.row,
-            }));
-            for (let i = 0; i < bs.length; i++) {
-                for (let j = i + 1; j < bs.length; j++) {
-                    if (bs[i].row !== bs[j].row) {
-                        continue;
-                    }
-                    const w = Math.min(bs[i].x1, bs[j].x1) - Math.max(bs[i].x0, bs[j].x0);
-                    if (w > 0) {
-                        worstOv = Math.max(worstOv, w / Math.min(bs[i].x1 - bs[i].x0, bs[j].x1 - bs[j].x0));
+            /* 同排重叠要实测，不能只看求解器的目标值。按 row 分组再两两比对：
+               一页上百棵时全量两两是 O(per²)，分组后只剩同行之间的那一点。 */
+            const byRow = {};
+            items.forEach((it) => {
+                (byRow[it.row] = byRow[it.row] || []).push(it);
+            });
+            Object.keys(byRow).forEach((r) => {
+                const arr = byRow[r];
+                const bs = arr.map((it) => ({
+                    x0: it.x - it.cw * it.vigor * it.scale / 2,
+                    x1: it.x + it.cw * it.vigor * it.scale / 2,
+                    y1: it.y,
+                }));
+                for (let i = 0; i < bs.length; i++) {
+                    for (let j = i + 1; j < bs.length; j++) {
+                        const w = Math.min(bs[i].x1, bs[j].x1) - Math.max(bs[i].x0, bs[j].x0);
+                        if (w > 0) {
+                            worstOv = Math.max(worstOv, w / Math.min(bs[i].x1 - bs[i].x0, bs[j].x1 - bs[j].x0));
+                        }
                     }
                 }
+            });
+            if (worstOv > limOv) {
+                return {per, pages, worstCrown, worstVis, worstOv, relaxed, ok: false};
             }
         }
-        return {
-            per, pages, worstCrown, worstVis, worstOv, relaxed,
-            ok: ok && worstVis >= limVis && worstOv <= limOv,
-        };
+        return {per, pages, worstCrown, worstVis, worstOv, relaxed, ok: true};
     };
 
     /* per 越大冠宽越小，单调，可以二分。
